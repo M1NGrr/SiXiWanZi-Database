@@ -1,7 +1,7 @@
 # 本地增量、转录与纠错运维速查表（OPS Cheatsheet）
 
 > **维护约定（自动同步更新）**：凡在本仓库新增、修改或删除任何本地运维脚本、增量同步逻辑、转录/声纹/纠错脚本、CLI 子命令或定时任务参数时，**必须同步更新本文件**，确保文档与当前主线代码保持一致。  
-> **最后核对基线**：`main` @ `2026-12-11`（已启用云主机自动差量热同步、单视频补录隔离门禁、AST 歌曲区间持久化与 CAM++ 歌曲声纹回填、L1/L2/L2.5 歌单挖掘工具链，以及基于高置信声纹的单播/团播自动分类与严格并列 5 标签检索）  
+> **最后核对基线**：`main` @ `2026-12-13`（已启用云主机自动差量热同步、单视频补录**分 P 级两层查重**与仅入库无重复分 P 裁决、AST 歌曲区间持久化与 CAM++ 歌曲声纹回填、L1/L2/L2.5 歌单挖掘工具链，以及基于高置信声纹的单播/团播自动分类与严格并列 5 标签检索）  
 > **运行环境前提**：
 > - 所有命令默认在项目根目录 `C:\Users\M1NG\.t3\projects\project` 的 **Windows PowerShell 5.1** 中执行（命令串联用 `;`，**不使用 `&&` / `||`**）。
 > - **双虚拟环境严格隔离**：
@@ -18,7 +18,7 @@
 | **定时增量** | `scripts/auto_sync.ps1` | 四阶段定时自动同步主脚本（单实例锁 + 隔离缓存库 + 桌面提醒 + 自动清理暂停标记 + 阶段 4 云端差量热同步） | 自动切换双环境 | 仅完工分 P 原子合入 | 有新任务时占 GPU |
 | **定时增量** | `scripts/pause_auto_sync.ps1` | 一键临时暂停自动同步（同时写入 `PAUSE_AUTO_SYNC` / `PAUSE_QWEN3` / `PAUSE_SV` / `PAUSE_SONG`，当前分 P 落库即退） | PowerShell | 否 | 释放 GPU |
 | **缓存库** | `sixiwanzi_corpus/incremental_staging.py` | 隔离缓存库引擎（`stage` 发现登记 / `status` 查队列 / `commit` 严格门禁原子合入主库） | `.venv` | 仅 `commit` 原子写入 | 否 |
-| **主动补录** | `sixiwanzi_corpus/manual_backfill.py`（`run.py backfill-video`） | 主动补录单个视频（支持民间录播、两层查重 + 独立暂存库 `data/manual_backfill_staging.db` 隔离转录、声纹、纠错与原子合入） | `.venv`（内调 Qwen） | 通过查重后原子合入 | 是（除非 `--register-only` / `--precheck-only`） |
+| **主动补录** | `sixiwanzi_corpus/manual_backfill.py`（`run.py backfill-video`） | 主动补录单个视频（支持民间录播、**分 P 级两层查重** + 独立暂存库 `data/manual_backfill_staging.db` 隔离转录、仅入库无重复分 P 裁决、声纹、纠错与原子合入） | `.venv`（内调 Qwen） | 通过查重后原子合入 | 是（除非 `--register-only` / `--precheck-only`） |
 | **转录流水线** | `scripts/run_qwen3_correction.ps1` | 主库手动一键转录与收口流水线（Qwen3-ASR → 5-Prototype 声纹 → v1.3 纠错 → FTS5 优化） | 自动切换双环境 | 是 | 是 |
 | **转录引擎** | `scripts/qwen3_backfill.py` + `sixiwanzi_corpus/qwen_segmenter.py` + `sixiwanzi_corpus/song_filter.py` | Qwen3-ASR-1.7B + 向量化 VAD + AST 纯音乐/歌曲段预过滤 + ForcedAligner-0.6B GPU 转录引擎 | `.venv-qwen-asr` | 是 | 是 |
 | **歌曲清洗** | `scripts/clean_corpus_songs.py` | 存量语料库 AST 纯音乐幻觉与歌曲歌词批量物理清洗（支持断点续跑、`PAUSE_SONG` 优雅暂停与 `content_locked=1` 保护） | `.venv-qwen-asr` | 是 | 是 |
@@ -111,8 +111,8 @@ Stop-Process -Id <PID> -Force
 
 - **代码位置**：`sixiwanzi_corpus/manual_backfill.py`（CLI：`run.py backfill-video`；本地后台 Web 入口：`http://127.0.0.1:8000/admin` →「抓取与运维」→「3. 单视频主动补录」；私有 API：`POST /api/v1/admin/videos/backfill/precheck`、`/backfill`、`/backfill/status`、`/backfill/resolve`，不在公开前端 `/` 外显）
 - **作用与内容**：添加未进入官方「直播回放」列表的视频（含民间录播组投稿），默认**按 B 站投稿时间插入时间轴**，不影响定时增量机制（`data\incremental_cache.db`）与公网云端库完整性：
-  1. **第一层（零 GPU 预检）**：`/admin` 点击「开始主动补录」会自动先调 `precheck`（CLI 可加 `--precheck-only`），基于同成员 + 投稿/标题日期 `±2` 天窗口 + 时长差 + 标题相似度筛查主库疑似重复场次；无嫌疑直接起跑，有嫌疑则展开警告卡人工确认。
-  2. **第二层（独立暂存库 + FTS5 查重门禁）**：完整补录在独立暂存库 `data\manual_backfill_staging.db` 中执行 `Qwen3-ASR-1.7B` 转录（`/admin` 带实时阶段进度条 `0%→100%`），在声纹打分前抽取代表句对主库执行 FTS5 文本重合比对；若高度重合则立即挂起拦截（主库零写入），展示「查重拦截报告卡」供管理员选择 **放弃并清理暂存** 或 **免重跑转录强行入库**；未重合则自动继续 `5-Prototype` 声纹 → `v1.3` 词表纠错 → 单事务原子合入本地主库 → `FTS5` 优化（晚 21:00 自动差量热同步上云）。
+  1. **第一层（零 GPU 预检 · 含分 P 级跨午夜识别）**：`/admin` 点击「开始主动补录」会自动先调 `precheck`（CLI 可加 `--precheck-only`），基于同成员 + 投稿/标题/**各分 P 标题日期** `±2` 天窗口 + 整部/分 P 聚合时长差 + 标题相似度筛查主库疑似重复场次（可提前识别「跨午夜后半段分 P 与次日官方回放撞车」）；无嫌疑直接起跑，有嫌疑则展开警告卡人工确认。
+  2. **第二层（独立暂存库 + 分 P 级 FTS5 查重门禁）**：完整补录在独立暂存库 `data\manual_backfill_staging.db` 中执行 `Qwen3-ASR-1.7B` 转录（`/admin` 带实时阶段进度条 `0%→100%`），在声纹打分前**按分 P 独立抽样**对主库执行 FTS5 文本与时间偏移一致性比对；只要任一分 P 高度重合即挂起拦截（主库零写入），展示「查重拦截报告卡」与重复/无重复分 P 拆分结果，供管理员选择 **仅入库无重复分 P（自动清理重复暂存，推荐）**、**放弃并清理暂存** 或 **免重跑转录全量强行入库**；未重合则自动继续 `5-Prototype` 声纹 → `v1.3` 词表纠错 → 单事务原子合入本地主库 → `FTS5` 优化（晚 21:00 自动差量热同步上云）。
 - **暂停 / 中止**：前台执行时可用 `Ctrl+C` 中止，或在转录/声纹阶段分别创建 `data\tmp_asr\PAUSE_QWEN3` / `data\tmp_asr\PAUSE_SV` 优雅停止；未合入的中间结果仅停留在 `data\manual_backfill_staging.db`，绝不污染本地主库与云端。
 
 ```powershell
@@ -122,8 +122,9 @@ Stop-Process -Id <PID> -Force
 # 【零 GPU 预检】仅检查元信息与主库同成员相近日期/时长场次（不占 GPU、不写库）
 .\.venv\Scripts\python.exe run.py backfill-video BV1xxxxxxxxx --up 沐霂 --precheck-only
 
-# 【裁决被 FTS5 查重拦截的暂存任务】放弃并清理暂存 / 免重跑转录直接声纹入库
+# 【裁决被 FTS5 查重拦截的暂存任务】放弃并清理暂存 / 仅入库无重复分 P（并清理其余重复暂存）/ 免重跑全量强行入库
 .\.venv\Scripts\python.exe run.py backfill-video BV1xxxxxxxxx --resolve-staged discard
+.\.venv\Scripts\python.exe run.py backfill-video BV1xxxxxxxxx --pages 1,2 --resolve-staged commit
 .\.venv\Scripts\python.exe run.py backfill-video BV1xxxxxxxxx --resolve-staged commit
 
 # 【仅登记不立刻占 GPU】直接登记为 pending，稍后交给 run_qwen3_correction.ps1 统一转录
@@ -480,7 +481,7 @@ nvidia-smi
 | **暂停当前自动同步并释放显卡** | `scripts\pause_auto_sync.ps1`（优雅落库即退，无需手动恢复） |
 | **紧急强杀全部本地转录/声纹进程** | `Stop-ScheduledTask "SiXiWanZi-AutoSync"` + 查 PID `Stop-Process -Id <PID> -Force`（见第二节） |
 | **补录单个民间录播 / 非列表视频（带两层查重 + 隔离暂存）** | `.\.venv\Scripts\python.exe run.py backfill-video <BV或链接> --up <成员> --note "..."`（仅零 GPU 预检加 `--precheck-only`） |
-| **裁决被 FTS5 查重拦截在暂存库的补录任务** | 放弃：`run.py backfill-video <BV> --resolve-staged discard` / 免重跑强行入库：`--resolve-staged commit` |
+| **裁决被 FTS5 查重拦截在暂存库的补录任务** | 放弃：`run.py backfill-video <BV> --resolve-staged discard` / 仅入库无重复分 P：`--pages 1,2 --resolve-staged commit` / 全量强行入库：`--resolve-staged commit` |
 | **手动把主库 pending 跑完转录+声纹+纠错** | `powershell -ExecutionPolicy Bypass -File scripts\run_qwen3_correction.ps1 -Mode pending` |
 | **暂停 / 恢复手动 Qwen3 流水线** | 暂停：创建 `data\tmp_asr\PAUSE_QWEN3`；恢复：删除该文件后重跑 |
 | **单独强制重录某个 BV 的某一 P** | `.venv-qwen-asr` 跑 `scripts\qwen3_backfill.py --bvid <BV> --page <P> --force`（先设 `PYTORCH_CUDA_ALLOC_CONF`） |

@@ -156,6 +156,7 @@ def cmd_backfill_video(args: argparse.Namespace) -> int:
                 bvid,
                 action=args.resolve_staged,
                 pages_filter=pages,
+                discard_other_pages=bool(args.resolve_staged == "commit" and pages),
                 skip_voiceprint=args.skip_voiceprint,
                 skip_normalize=args.skip_normalize,
                 skip_optimize=args.skip_optimize,
@@ -200,10 +201,20 @@ def cmd_backfill_video(args: argparse.Namespace) -> int:
     _print_json(res)
     if res.get("status") == "duplicate_blocked":
         bvid = res.get("bvid", args.video)
+        rep = res.get("duplicate_report") or {}
+        extra_hint = ""
+        if rep.get("is_partial_duplicate") and rep.get("clean_pages"):
+            clean_csv = ",".join(str(p) for p in rep["clean_pages"])
+            extra_hint = (
+                f"\n仅部分分 P 重复（重复={rep.get('duplicate_pages')}，无重复={rep.get('clean_pages')}），"
+                f"推荐仅入库无重复分 P 并清理重复暂存："
+                f"\n  python run.py backfill-video {bvid} --pages {clean_csv} --resolve-staged commit"
+            )
         print(
             f"\n[BLOCKED] 查重拦截：暂存库结果未写入主库。确认放弃请运行："
             f"\n  python run.py backfill-video {bvid} --resolve-staged discard"
-            f"\n确认免重跑转录强行入库请运行："
+            f"{extra_hint}"
+            f"\n确认免重跑转录全量强行入库请运行："
             f"\n  python run.py backfill-video {bvid} --resolve-staged commit",
             file=sys.stderr,
         )

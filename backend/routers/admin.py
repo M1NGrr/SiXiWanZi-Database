@@ -109,9 +109,15 @@ class ManualBackfillRequest(BaseModel):
 
 class ManualBackfillResolveRequest(BaseModel):
     action: Literal["commit", "discard"] = Field(
-        ..., description="commit=复用暂存转录结果强行声纹入库；discard=放弃并清理暂存（主库零改动）"
+        ..., description="commit=复用暂存转录结果声纹入库；discard=放弃并清理暂存（主库零改动）"
     )
     bvid: Optional[str] = Field(default=None, description="可选：显式指定待裁决的 BV 号（默认取当前挂起任务）")
+    pages: Optional[List[int]] = Field(
+        default=None, description="可选：仅入库或放弃指定分 P（如部分分 P 重复时仅提交无重复分 P）"
+    )
+    discard_other_pages: bool = Field(
+        default=False, description="当指定 pages 执行 commit 时，是否顺带清理暂存库中其余重复分 P"
+    )
 
 
 class SubtitleEditRequest(BaseModel):
@@ -550,7 +556,8 @@ def build_admin_router(db: CorpusDB, *, rules_path: Optional[Path] = None) -> AP
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
-        eff_pages = pending.get("pages") if pending else None
+        eff_pages = body.pages if body.pages else (pending.get("pages") if pending else None)
+        eff_discard_other = bool(body.discard_other_pages and body.pages)
         eff_force = bool(pending.get("force", False)) if pending else False
         eff_skip_vp = bool(pending.get("skip_voiceprint", False)) if pending else False
         eff_skip_norm = bool(pending.get("skip_normalize", False)) if pending else False
@@ -596,6 +603,7 @@ def build_admin_router(db: CorpusDB, *, rules_path: Optional[Path] = None) -> AP
                     target_bvid,
                     action="commit",
                     pages_filter=eff_pages,
+                    discard_other_pages=eff_discard_other,
                     skip_voiceprint=eff_skip_vp,
                     skip_normalize=eff_skip_norm,
                     skip_optimize=eff_skip_opt,

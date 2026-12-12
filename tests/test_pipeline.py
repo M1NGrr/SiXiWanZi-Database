@@ -2786,3 +2786,241 @@ def test_voiceprint_group_tagging_strict_parallel_search_and_admin_lock(tmp_path
     rep2 = recompute_group_scene_tags(db, dry_run=False)
     assert rep2["skipped_locked"] == 1
     assert db.get_video("BV1SOLOLA001", 1)["scene_type"] == "group"
+
+
+def test_manual_backfill_per_part_cross_midnight_dedup(tmp_path: Path) -> None:
+    """验证跨午夜多 P 投稿（前 P 全新、后 P 与次日官方重叠）的分 P 级两层查重与仅入库无重复分 P 裁决."""
+    from sixiwanzi_corpus.bilibili_client import VideoInfo, VideoPageInfo
+    from sixiwanzi_corpus.db import SubtitleRow, VideoRecord
+    from sixiwanzi_corpus.manual_backfill import (
+        backfill_manual_video,
+        precheck_manual_video,
+        resolve_staged_backfill,
+    )
+    from sixiwanzi_corpus.search import SearchService
+
+    db_file = tmp_path / "main_perpart.db"
+    staging_file = tmp_path / "staging_perpart.db"
+    cfg = load_config(db_path=str(db_file))
+    main_db = CorpusDB(db_file)
+    staging_db = CorpusDB(staging_file)
+    main_db.init_db()
+    staging_db.init_db()
+
+    # 1. 主库已存在 2025-09-20 次日官方回放《学剪辑：蝙蝠的监守自盗二创》(P1, 8517s)
+    p3_shared = [
+        f"这段蝙蝠侠二创剪辑教学第{i}步要先对齐音频波形再加转场特写镜头" for i in range(1, 13)
+    ]
+    p4_shared = [
+        f"今天晚上陶喆老师鸟巢演唱会第{i}首安可曲唱完大家周末快乐晚安啦" for i in range(1, 11)
+    ]
+    official_rows = [
+        SubtitleRow(
+            up_name="又一",
+            bvid="BV1OFFYY0920",
+            page=1,
+            pub_date="2025-09-20",
+            start_sec=104.0 + i * 300.0,
+            end_sec=110.0 + i * 300.0,
+            content=txt,
+            source="qwen3_asr",
+        )
+        for i, txt in enumerate(p3_shared)
+    ] + [
+        SubtitleRow(
+            up_name="又一",
+            bvid="BV1OFFYY0920",
+            page=1,
+            pub_date="2025-09-20",
+            start_sec=7320.0 + i * 100.0,
+            end_sec=7326.0 + i * 100.0,
+            content=txt,
+            source="qwen3_asr",
+        )
+        for i, txt in enumerate(p4_shared)
+    ]
+    main_db.save_video_and_subtitles(
+        VideoRecord(
+            bvid="BV1OFFYY0920",
+            page=1,
+            cid=32497208916,
+            up_uid=1878154667,
+            up_name="又一",
+            raw_up_name="又一充电中",
+            title="【直播回放】学剪辑：蝙蝠的监守自盗二创 2025年09月20日00点场",
+            part_title="【直播回放】学剪辑：蝙蝠的监守自盗二创 2025年09月20日00点场",
+            pub_date="2025-09-20",
+            pub_ts=1758300000,
+            duration_sec=8517,
+            subtitle_lan="asr-qwen3-1.7b",
+            subtitle_status="ok",
+            voiceprint_status="done",
+        ),
+        official_rows,
+    )
+
+    # 2. 模拟民间跨午夜 4P 投稿：P1/P2 为 09-19《忙，忙点好啊》（全新），P3/P4 为 09-20《学剪辑》（与官方重叠）
+    class FakeCrossMidnightBili:
+        def get_video_info(self, bvid: str) -> VideoInfo:
+            return VideoInfo(
+                bvid=bvid,
+                aid=99001,
+                title="【又一充电中】忙，忙点好啊-直播录播弹幕版-2025.09.19",
+                desc="跨午夜打包投稿",
+                up_uid=1497560529,
+                raw_up_name="丸子弹幕版录播机",
+                pub_ts=1758280000,
+                pub_date="2025-09-19",
+                duration_sec=21622,
+                pages=[
+                    VideoPageInfo(page=1, cid=101, part_title="录制-23771092-20250919-210126-091-忙，忙点好啊-弹幕版", duration_sec=7204),
+                    VideoPageInfo(page=2, cid=102, part_title="录制-23771092-20250919-230129-754-忙，忙点好啊-弹幕版", duration_sec=5918),
+                    VideoPageInfo(page=3, cid=103, part_title="录制-23771092-20250920-004050-934-学剪辑：蝙蝠的监守自盗二创-弹幕版", duration_sec=7204),
+                    VideoPageInfo(page=4, cid=104, part_title="录制-23771092-20250920-024055-139-学剪辑：蝙蝠的监守自盗二创-弹幕版", duration_sec=1296),
+                ],
+            )
+
+    fake_bili = FakeCrossMidnightBili()
+
+    # 第一层预检应通过分 P 标题与聚合时长识别出 P3/P4 与 BV1OFFYY0920 高度疑似重复
+    pre = precheck_manual_video(
+        main_db, cfg, "BV1COMMYY0919", up_name="又一", client=fake_bili  # type: ignore[arg-type]
+    )
+    assert pre["has_suspected_duplicate"] is True
+    assert pre["needs_confirmation"] is True
+    assert "2025-09-20" in pre["part_dates"]
+    part_dups = pre["suspected_part_duplicates"]
+    assert len(part_dups) == 1
+    assert part_dups[0]["bvid"] == "BV1OFFYY0920"
+    assert part_dups[0]["pages"] == [3, 4]
+    assert part_dups[0]["severity"] == "high"
+    assert pre["suspected_duplicates"][0]["matched_pages"] == [3, 4]
+
+    # 第二层隔离暂存 + 分 P 级 FTS5 查重：即使 P1/P2 各有 80 条全新字幕，也不得摊薄漏检 P3/P4
+    def fake_qwen_4p(target_db: CorpusDB, bvid: str, pages: Any, force: bool) -> Dict[str, Any]:
+        for pg in (1, 2):
+            rec = target_db.get_video(bvid, pg)
+            assert rec is not None
+            uniq_rows = [
+                SubtitleRow(
+                    up_name="又一",
+                    bvid=bvid,
+                    page=pg,
+                    pub_date=rec["pub_date"],
+                    start_sec=10.0 + i * 25.0,
+                    end_sec=16.0 + i * 25.0,
+                    content=f"九月十九日第{pg}节杂谈第{i}条独有闲聊吐槽今天排练特别忙碌",
+                    source="qwen3_asr",
+                )
+                for i in range(1, 81)
+            ]
+            target_db.save_video_and_subtitles(
+                VideoRecord(
+                    bvid=bvid,
+                    page=pg,
+                    cid=100 + pg,
+                    up_uid=1497560529,
+                    up_name="又一",
+                    raw_up_name="丸子弹幕版录播机",
+                    title=rec["title"],
+                    part_title=rec["part_title"],
+                    pub_date=rec["pub_date"],
+                    pub_ts=int(rec["pub_ts"]),
+                    duration_sec=int(rec["duration_sec"]),
+                    subtitle_lan="asr-qwen3-1.7b",
+                    subtitle_status="ok",
+                    voiceprint_status="none",
+                    extra_meta=rec["extra_meta"],
+                ),
+                uniq_rows,
+                replace_existing=True,
+            )
+
+        # P3 与官方 P1 前段重合（offset=+4s），P4 与官方 P1 后段重合（offset=+7220s）
+        for pg, lines_src, offset_shift in ((3, p3_shared, 4.0), (4, p4_shared, 7220.0)):
+            rec = target_db.get_video(bvid, pg)
+            assert rec is not None
+            base_t = 104.0 if pg == 3 else 7320.0
+            step = 300.0 if pg == 3 else 100.0
+            ov_rows = [
+                SubtitleRow(
+                    up_name="又一",
+                    bvid=bvid,
+                    page=pg,
+                    pub_date=rec["pub_date"],
+                    start_sec=(base_t + i * step) - offset_shift,
+                    end_sec=(base_t + i * step) - offset_shift + 6.0,
+                    content=txt,
+                    source="qwen3_asr",
+                )
+                for i, txt in enumerate(lines_src)
+            ]
+            target_db.save_video_and_subtitles(
+                VideoRecord(
+                    bvid=bvid,
+                    page=pg,
+                    cid=100 + pg,
+                    up_uid=1497560529,
+                    up_name="又一",
+                    raw_up_name="丸子弹幕版录播机",
+                    title=rec["title"],
+                    part_title=rec["part_title"],
+                    pub_date=rec["pub_date"],
+                    pub_ts=int(rec["pub_ts"]),
+                    duration_sec=int(rec["duration_sec"]),
+                    subtitle_lan="asr-qwen3-1.7b",
+                    subtitle_status="ok",
+                    voiceprint_status="none",
+                    extra_meta=rec["extra_meta"],
+                ),
+                ov_rows,
+                replace_existing=True,
+            )
+        return {"ran": True, "returncode": 0}
+
+    def fake_sv_pages(target_db: CorpusDB, bvid: str, pages: Any, force: bool) -> Dict[str, Any]:
+        target_ps = list(pages) if pages else [1, 2, 3, 4]
+        for pg in target_ps:
+            win = SearchService(target_db).get_subtitle_window(bvid, int(pg))
+            pairs = [(it["id"], "host", 0.81, "又一") for it in win["items"]]
+            target_db.update_part_voiceprint_scores(bvid, int(pg), pairs, status="done")
+        return {"ran": True, "parts_scored": len(target_ps), "parts_failed": 0}
+
+    res_blk = backfill_manual_video(
+        main_db,
+        cfg,
+        "BV1COMMYY0919",
+        up_name="又一",
+        staging_db=staging_db,
+        client=fake_bili,  # type: ignore[arg-type]
+        qwen_runner=fake_qwen_4p,
+        voiceprint_runner=fake_sv_pages,
+    )
+    assert res_blk["status"] == "duplicate_blocked"
+    rep = res_blk["duplicate_report"]
+    assert rep["is_duplicate"] is True
+    assert rep["is_partial_duplicate"] is True
+    assert rep["duplicate_pages"] == [3, 4]
+    assert rep["clean_pages"] == [1, 2]
+    assert rep["best_match"]["bvid"] == "BV1OFFYY0920"
+    assert rep["best_match"]["matched_staged_pages"] == [3, 4]
+
+    # 3. 人工裁决：仅入库无重复分 P ([1, 2]) 并自动清理暂存库中其余重复分 P ([3, 4])
+    res_partial = resolve_staged_backfill(
+        main_db,
+        cfg,
+        "BV1COMMYY0919",
+        action="commit",
+        pages_filter=rep["clean_pages"],
+        discard_other_pages=True,
+        staging_db=staging_db,
+        voiceprint_runner=fake_sv_pages,
+    )
+    assert res_partial["status"] == "ok"
+    assert main_db.get_video("BV1COMMYY0919", 1) is not None
+    assert main_db.get_video("BV1COMMYY0919", 2) is not None
+    assert main_db.get_video("BV1COMMYY0919", 3) is None
+    assert main_db.get_video("BV1COMMYY0919", 4) is None
+    # 暂存库应彻底清空（含未入库的 P3/P4）
+    for pg in (1, 2, 3, 4):
+        assert staging_db.get_video("BV1COMMYY0919", pg) is None

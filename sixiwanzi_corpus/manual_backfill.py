@@ -65,11 +65,15 @@ _DATE_MD_DOT_RE = re.compile(
     r"(?<![\d.\-/])(0?[1-9]|1[0-2])[.\-/](0?[1-9]|[12]\d|3[01])(?![\d.\-/])"
 )
 
-# 标题归一化清洗（去掉固定模板词、日期、成员名和标点，保留当场主题词）
+# 标题归一化清洗（去掉固定模板词、录播机文件名前缀、日期、成员名和标点，保留当场主题词）
+_PART_RECORDER_PREFIX_RE = re.compile(
+    r"(?:^|[\s_\-])录制[\-_]\d+[\-_]\d{8}[\-_]\d{6}(?:[\-_]\d+)?[\-_]?",
+    re.IGNORECASE,
+)
 _TITLE_BOILERPLATE_RE = re.compile(
-    r"【[^】]{0,16}(?:回放|录播|补档|直播|切片)[^】]{0,16}】"
-    r"|\[[^\]]{0,16}(?:回放|录播|补档|直播|切片)[^\]]{0,16}\]"
-    r"|直播回放|民间录播|录播补档|完整版|录播|回放|补档|四禧丸子"
+    r"【[^】]{0,16}(?:回放|录播|补档|直播|切片|弹幕|无弹幕)[^】]{0,16}】"
+    r"|\[[^\]]{0,16}(?:回放|录播|补档|直播|切片|弹幕|无弹幕)[^\]]{0,16}\]"
+    r"|直播回放|直播录播|直播录像|民间录播|录播补档|内嵌弹幕版|弹幕版|纯净版|无弹幕|完整版|录播|回放|补档|四禧丸子"
     r"|沐霂是mumu呀|又一充电中|恬豆发芽了|梨安不迷路|沐霂|mumu|又一|恬豆|梨安",
     re.IGNORECASE,
 )
@@ -180,7 +184,8 @@ def extract_title_dates(
 
 
 def _normalize_title_for_similarity(title: str) -> str:
-    s = _TITLE_BOILERPLATE_RE.sub("", title or "")
+    s = _PART_RECORDER_PREFIX_RE.sub(" ", title or "")
+    s = _TITLE_BOILERPLATE_RE.sub("", s)
     s = _DATE_YMD_SEP_RE.sub("", s)
     s = _DATE_YMD8_RE.sub("", s)
     s = _DATE_YYMMDD_RE.sub("", s)
@@ -285,8 +290,18 @@ def precheck_manual_video(
     selected_dur = sum(int(p.duration_sec or 0) for p in selected_pages) or int(vinfo.duration_sec or 0)
     title_dates = extract_title_dates(vinfo.title, fallback_date=eff_pub_date)
 
+    # 同时从各分 P 标题提取跨午夜/多日录制日期（如民间录播机把两场打包在同一 BV 中）
+    part_dates_by_page: Dict[int, List[str]] = {}
+    all_part_dates: List[str] = []
+    for p in selected_pages:
+        pdates = extract_title_dates(p.part_title or "", fallback_date=eff_pub_date)
+        part_dates_by_page[p.page] = pdates
+        for d in pdates:
+            if d not in all_part_dates:
+                all_part_dates.append(d)
+
     ref_dates_list: List[str] = []
-    for d in [eff_pub_date, vinfo.pub_date, *title_dates]:
+    for d in [eff_pub_date, vinfo.pub_date, *title_dates, *all_part_dates]:
         if d and d not in ref_dates_list:
             ref_dates_list.append(d)
 
@@ -299,6 +314,7 @@ def precheck_manual_video(
 
     already_in_main: List[Dict[str, Any]] = []
     suspected: List[Dict[str, Any]] = []
+    suspected_part_dups: List[Dict[str, Any]] = []
 
     with db.session() as conn:
         # 1. 检查同 BV 是否已在主库中存在 ok 分 P
@@ -325,7 +341,7 @@ def precheck_manual_video(
                     }
                 )
 
-        # 2. 检查主库同成员在参考日期 ±2 天窗口内的已有场次
+        # 2. 检查主库同成员在参考日期（含各分 P 标题日期）±2 天窗口内的已有场次
         if ref_dts:
             win_clauses: List[str] = []
             win_params: List[Any] = [canonical_up, vinfo.bvid]
@@ -347,12 +363,45 @@ def precheck_manual_video(
                  WHERE up_name = ?
                    AND bvid != ?
                    AND subtitle_status = 'ok'
+                   AND is_visible = 1
                    AND ({' OR '.join(win_clauses)})
                  GROUP BY bvid
                  ORDER BY pub_date DESC
                 """,
                 win_params,
             ).fetchall()
+
+            # 为多 P 跨午夜/换题投稿按归一化分 P 主题分组，用于识别「仅部分分 P 与主库重复」
+            part_groups: List[Dict[str, Any]] = []
+            if len(selected_pages) > 1:
+                for p in selected_pages:
+                    pt_raw = str(p.part_title or "").strip()
+                    pt_norm = _normalize_title_for_similarity(pt_raw)
+                    if (
+                        part_groups
+                        and pt_norm
+                        and len(pt_norm) >= 2
+                        and part_groups[-1]["norm_topic"] == pt_norm
+                    ):
+                        part_groups[-1]["pages"].append(p.page)
+                        part_groups[-1]["part_titles"].append(pt_raw)
+                        part_groups[-1]["duration_sec"] += int(p.duration_sec or 0)
+                        for d in part_dates_by_page.get(p.page, []):
+                            if d not in part_groups[-1]["dates"]:
+                                part_groups[-1]["dates"].append(d)
+                    else:
+                        part_groups.append(
+                            {
+                                "pages": [p.page],
+                                "part_titles": [pt_raw],
+                                "raw_topic": pt_raw,
+                                "norm_topic": pt_norm,
+                                "duration_sec": int(p.duration_sec or 0),
+                                "dates": list(part_dates_by_page.get(p.page, [])),
+                            }
+                        )
+
+            suspected_by_bvid: Dict[str, Dict[str, Any]] = {}
 
             for cr in cand_rows:
                 c_bvid = str(cr["bvid"])
@@ -408,11 +457,9 @@ def precheck_manual_video(
                     or (dur_diff_ratio is not None and dur_diff_ratio <= 0.35)
                     or title_sim >= 0.25
                 )
-                if not (is_high or is_medium):
-                    continue
 
-                suspected.append(
-                    {
+                if is_high or is_medium:
+                    entry = {
                         "bvid": c_bvid,
                         "title": c_title,
                         "pub_date": c_pub,
@@ -426,17 +473,136 @@ def precheck_manual_video(
                         "reasons": reasons,
                         "video_url": f"https://www.bilibili.com/video/{c_bvid}/",
                     }
-                )
+                    suspected.append(entry)
+                    suspected_by_bvid[c_bvid] = entry
+
+                # 2b. 分 P 主题/时长匹配：捕获「跨午夜后半段分 P 与次日官方回放重复」
+                for grp in part_groups:
+                    if len(grp["pages"]) >= len(selected_pages):
+                        continue
+                    g_dur = int(grp["duration_sec"] or 0)
+                    g_dts: List[datetime] = []
+                    for gd in grp["dates"]:
+                        try:
+                            g_dts.append(datetime.strptime(gd[:10], "%Y-%m-%d"))
+                        except ValueError:
+                            pass
+                    if not g_dts:
+                        g_dts = ref_dts
+                    g_day_diff = min(abs((d1 - d2).days) for d1 in g_dts for d2 in cand_dts)
+                    if g_day_diff > 2:
+                        continue
+
+                    g_sim = _title_bigram_similarity(grp["raw_topic"], c_title) if grp["norm_topic"] else 0.0
+                    g_dur_ratio: Optional[float] = None
+                    if g_dur > 0 and c_dur > 0:
+                        g_dur_ratio = round(abs(c_dur - g_dur) / max(c_dur, g_dur), 4)
+
+                    part_high = (
+                        (g_day_diff <= 1 and g_sim >= 0.45)
+                        or (
+                            g_day_diff <= 1
+                            and g_dur_ratio is not None
+                            and g_dur_ratio <= 0.15
+                            and g_dur >= 600
+                            and g_sim >= 0.25
+                        )
+                    )
+                    part_medium = (
+                        (g_day_diff <= 2 and g_sim >= 0.45)
+                        or (
+                            g_day_diff == 0
+                            and g_dur_ratio is not None
+                            and g_dur_ratio <= 0.15
+                            and g_dur >= 900
+                        )
+                    )
+                    if not (part_high or part_medium):
+                        continue
+
+                    p_label = "/".join(f"P{pg}" for pg in grp["pages"])
+                    p_reasons: List[str] = [f"分 {p_label} 匹配"]
+                    if g_day_diff == 0:
+                        p_reasons.append("分P同日")
+                    else:
+                        p_reasons.append(f"分P差{g_day_diff}天")
+                    if g_sim >= 0.45:
+                        p_reasons.append("分P标题高度相似")
+                    elif g_sim >= 0.25:
+                        p_reasons.append("分P标题相似")
+                    if g_dur_ratio is not None and g_dur_ratio <= 0.20:
+                        p_reasons.append(f"分P时长接近(差{int(round(g_dur_ratio * 100))}%)")
+
+                    suspected_part_dups.append(
+                        {
+                            "pages": list(grp["pages"]),
+                            "part_titles": list(grp["part_titles"]),
+                            "part_duration_sec": g_dur,
+                            "bvid": c_bvid,
+                            "title": c_title,
+                            "pub_date": c_pub,
+                            "page_count": c_pages,
+                            "total_duration_sec": c_dur,
+                            "total_lines": c_lines,
+                            "min_day_diff": g_day_diff,
+                            "dur_diff_ratio": g_dur_ratio,
+                            "title_similarity": g_sim,
+                            "severity": "high" if part_high else "medium",
+                            "reasons": p_reasons,
+                            "video_url": f"https://www.bilibili.com/video/{c_bvid}/",
+                        }
+                    )
+
+                    # 同步提升/写入 suspected_duplicates，确保旧调用方与前端立即可见
+                    if c_bvid in suspected_by_bvid:
+                        existing_ent = suspected_by_bvid[c_bvid]
+                        existing_pages = list(existing_ent.get("matched_pages") or [])
+                        for pg in grp["pages"]:
+                            if pg not in existing_pages:
+                                existing_pages.append(pg)
+                        existing_ent["matched_pages"] = sorted(existing_pages)
+                        if part_high:
+                            existing_ent["severity"] = "high"
+                        for pr_txt in p_reasons:
+                            if pr_txt not in existing_ent["reasons"]:
+                                existing_ent["reasons"].append(pr_txt)
+                    else:
+                        new_ent = {
+                            "bvid": c_bvid,
+                            "title": c_title,
+                            "pub_date": c_pub,
+                            "page_count": c_pages,
+                            "total_duration_sec": c_dur,
+                            "total_lines": c_lines,
+                            "min_day_diff": g_day_diff,
+                            "dur_diff_ratio": g_dur_ratio,
+                            "title_similarity": g_sim,
+                            "severity": "high" if part_high else "medium",
+                            "matched_pages": list(grp["pages"]),
+                            "reasons": p_reasons,
+                            "video_url": f"https://www.bilibili.com/video/{c_bvid}/",
+                        }
+                        suspected.append(new_ent)
+                        suspected_by_bvid[c_bvid] = new_ent
 
     suspected.sort(
         key=lambda x: (
             0 if x["severity"] == "high" else 1,
+            0 if x.get("matched_pages") else 1,
             x["min_day_diff"],
             x["dur_diff_ratio"] if x["dur_diff_ratio"] is not None else 1.0,
             -x["title_similarity"],
         )
     )
     suspected = suspected[:5]
+    suspected_part_dups.sort(
+        key=lambda x: (
+            0 if x["severity"] == "high" else 1,
+            x["pages"][0] if x["pages"] else 0,
+            x["min_day_diff"],
+            -x["title_similarity"],
+        )
+    )
 
     return {
         "bvid": vinfo.bvid,
@@ -448,57 +614,34 @@ def precheck_manual_video(
         "pub_date": eff_pub_date,
         "orig_pub_date": vinfo.pub_date,
         "title_dates": title_dates,
+        "part_dates": all_part_dates,
         "duration_sec": selected_dur,
         "pages_total_remote": len(vinfo.pages),
         "pages_selected": [p.page for p in selected_pages],
         "already_in_main": already_in_main,
         "has_already_in_main": bool(already_in_main),
         "suspected_duplicates": suspected,
-        "has_suspected_duplicate": bool(suspected),
-        "needs_confirmation": bool(already_in_main or suspected),
+        "suspected_part_duplicates": suspected_part_dups,
+        "has_suspected_duplicate": bool(suspected or suspected_part_dups),
+        "needs_confirmation": bool(already_in_main or suspected or suspected_part_dups),
         "video_url": f"https://www.bilibili.com/video/{vinfo.bvid}/",
     }
 
 
-def check_staged_duplicate_against_main(
-    main_db: CorpusDB,
-    staging_db: CorpusDB,
+def _check_single_staged_page(
+    mconn: Any,
     bvid: str,
     up_name: str,
+    staged_page: int,
+    page_rows: List[Dict[str, Any]],
     *,
-    pages: Optional[Sequence[int]] = None,
-    max_samples: int = 24,
+    per_page_samples: int,
 ) -> Dict[str, Any]:
-    """第二层 FTS5 文本重合门禁：在暂存库转录完成后、声纹打分前与主库做高区分度抽样比对."""
-    main_db.init_db()
-    staging_db.init_db()
-
-    with staging_db.session() as sconn:
-        if pages:
-            ph = ", ".join("?" for _ in pages)
-            rows = sconn.execute(
-                f"""
-                SELECT page, start_sec, end_sec, content
-                  FROM subtitles
-                 WHERE bvid = ? AND page IN ({ph})
-                 ORDER BY page ASC, start_sec ASC, id ASC
-                """,
-                [bvid, *[int(p) for p in pages]],
-            ).fetchall()
-        else:
-            rows = sconn.execute(
-                """
-                SELECT page, start_sec, end_sec, content
-                  FROM subtitles
-                 WHERE bvid = ?
-                 ORDER BY page ASC, start_sec ASC, id ASC
-                """,
-                (bvid,),
-            ).fetchall()
+    """对暂存库单个分 P 独立抽样并在主库 FTS5 中做文本与时间轴一致性查重."""
 
     def _collect_candidates(min_tokens: int) -> List[Tuple[Dict[str, Any], List[str]]]:
         out: List[Tuple[Dict[str, Any], List[str]]] = []
-        for r in rows:
+        for r in page_rows:
             content = str(r["content"] or "").strip()
             if not content:
                 continue
@@ -518,6 +661,7 @@ def check_staged_duplicate_against_main(
 
     if len(candidates) < 5:
         return {
+            "page": staged_page,
             "checked": True,
             "is_duplicate": False,
             "reason": "too_few_samples",
@@ -528,78 +672,73 @@ def check_staged_duplicate_against_main(
             "sample_pairs": [],
         }
 
-    n_samples = min(max_samples, len(candidates))
-    sampled: List[Tuple[Dict[str, Any], List[str]]] = []
+    n_samples = min(per_page_samples, len(candidates))
     if n_samples == len(candidates):
         sampled = candidates
     else:
-        for i in range(n_samples):
-            idx = int(i * len(candidates) / n_samples)
-            sampled.append(candidates[idx])
+        sampled = [candidates[int(i * len(candidates) / n_samples)] for i in range(n_samples)]
 
-    # 按候选主库 BV 聚合每条抽样句的命中情况
     hits_by_bvid: Dict[str, Dict[int, Dict[str, Any]]] = {}
     meta_by_bvid: Dict[str, Dict[str, Any]] = {}
 
-    with main_db.session() as mconn:
-        for s_idx, (s_row, raw_toks) in enumerate(sampled):
-            # 取句子中段核心 8~12 token，避开首尾断句差异
-            if len(raw_toks) >= 14:
-                core_len = 10
-                start_i = (len(raw_toks) - core_len) // 2
-                core_toks = raw_toks[start_i : start_i + core_len]
-            elif len(raw_toks) >= 10:
-                core_toks = raw_toks[1:-1]
-            else:
-                core_toks = raw_toks
+    for s_idx, (s_row, raw_toks) in enumerate(sampled):
+        if len(raw_toks) >= 14:
+            core_len = 10
+            start_i = (len(raw_toks) - core_len) // 2
+            core_toks = raw_toks[start_i : start_i + core_len]
+        elif len(raw_toks) >= 10:
+            core_toks = raw_toks[1:-1]
+        else:
+            core_toks = raw_toks
 
-            phrase = " ".join(core_toks).replace('"', '""')
-            fts_expr = f'"{phrase}"'
-            try:
-                mrows = mconn.execute(
-                    """
-                    SELECT s.bvid, s.page, s.pub_date, s.start_sec, s.content,
-                           COALESCE(v.title, '') AS title
-                      FROM subtitles_fts f
-                      CROSS JOIN subtitles s ON s.id = f.rowid
-                      LEFT JOIN videos v ON v.bvid = s.bvid AND v.page = s.page
-                     WHERE subtitles_fts MATCH ?
-                       AND s.up_name = ?
-                       AND s.bvid != ?
-                       AND s.is_visible = 1
-                     LIMIT 20
-                    """,
-                    (fts_expr, up_name, bvid),
-                ).fetchall()
-            except Exception:
+        phrase = " ".join(core_toks).replace('"', '""')
+        fts_expr = f'"{phrase}"'
+        try:
+            mrows = mconn.execute(
+                """
+                SELECT s.bvid, s.page, s.pub_date, s.start_sec, s.content,
+                       COALESCE(v.title, '') AS title
+                  FROM subtitles_fts f
+                  CROSS JOIN subtitles s ON s.id = f.rowid
+                  LEFT JOIN videos v ON v.bvid = s.bvid AND v.page = s.page
+                 WHERE subtitles_fts MATCH ?
+                   AND s.up_name = ?
+                   AND s.bvid != ?
+                   AND s.is_visible = 1
+                 LIMIT 20
+                """,
+                (fts_expr, up_name, bvid),
+            ).fetchall()
+        except Exception:
+            continue
+
+        for mr in mrows:
+            mbv = str(mr["bvid"])
+            b_hits = hits_by_bvid.setdefault(mbv, {})
+            if s_idx in b_hits:
                 continue
-
-            for mr in mrows:
-                mbv = str(mr["bvid"])
-                b_hits = hits_by_bvid.setdefault(mbv, {})
-                if s_idx in b_hits:
-                    continue
-                b_hits[s_idx] = {
-                    "staged_page": int(s_row["page"]),
-                    "staged_start_sec": float(s_row["start_sec"]),
-                    "staged_start_hms": format_sec_hms(float(s_row["start_sec"])),
-                    "staged_content": str(s_row["content"]),
-                    "main_page": int(mr["page"]),
-                    "main_start_sec": float(mr["start_sec"]),
-                    "main_start_hms": format_sec_hms(float(mr["start_sec"])),
-                    "main_content": str(mr["content"]),
-                    "delta_sec": round(float(mr["start_sec"]) - float(s_row["start_sec"]), 2),
+            b_hits[s_idx] = {
+                "staged_page": int(s_row["page"]),
+                "staged_start_sec": float(s_row["start_sec"]),
+                "staged_start_hms": format_sec_hms(float(s_row["start_sec"])),
+                "staged_content": str(s_row["content"]),
+                "main_page": int(mr["page"]),
+                "main_start_sec": float(mr["start_sec"]),
+                "main_start_hms": format_sec_hms(float(mr["start_sec"])),
+                "main_content": str(mr["content"]),
+                "delta_sec": round(float(mr["start_sec"]) - float(s_row["start_sec"]), 2),
+            }
+            if mbv not in meta_by_bvid:
+                meta_by_bvid[mbv] = {
+                    "bvid": mbv,
+                    "title": str(mr["title"] or ""),
+                    "pub_date": str(mr["pub_date"] or ""),
+                    "video_url": f"https://www.bilibili.com/video/{mbv}/",
                 }
-                if mbv not in meta_by_bvid:
-                    meta_by_bvid[mbv] = {
-                        "bvid": mbv,
-                        "title": str(mr["title"] or ""),
-                        "pub_date": str(mr["pub_date"] or ""),
-                        "video_url": f"https://www.bilibili.com/video/{mbv}/",
-                    }
 
     if not hits_by_bvid:
         return {
+            "page": staged_page,
             "checked": True,
             "is_duplicate": False,
             "reason": "no_overlap",
@@ -616,15 +755,24 @@ def check_staged_duplicate_against_main(
     total_samples = len(sampled)
     overlap_ratio = round(matched_samples / max(1, total_samples), 4)
 
-    deltas = [float(h["delta_sec"]) for h in ordered_hits]
-    median_offset = round(float(statistics.median(deltas)), 2) if deltas else 0.0
-    time_consistent_hits = sum(1 for d in deltas if abs(d - median_offset) <= 35.0)
+    # 按主库分 P 分别评估时间偏移一致性（兼容单 P 民间录播横跨多个官方分 P 的情形）
+    deltas_by_main_page: Dict[int, List[float]] = {}
+    for h in ordered_hits:
+        deltas_by_main_page.setdefault(int(h["main_page"]), []).append(float(h["delta_sec"]))
+
+    time_consistent_hits = 0
+    dom_mp = max(deltas_by_main_page.items(), key=lambda kv: len(kv[1]))[0]
+    median_offset = round(float(statistics.median(deltas_by_main_page[dom_mp])), 2)
+    for mp_deltas in deltas_by_main_page.values():
+        mp_med = float(statistics.median(mp_deltas))
+        cons = sum(1 for d in mp_deltas if abs(d - mp_med) <= 35.0)
+        if len(deltas_by_main_page) == 1 or cons >= 3:
+            time_consistent_hits += cons
 
     is_duplicate = (matched_samples >= 5) and (
         overlap_ratio >= 0.30 or time_consistent_hits >= 5
     )
 
-    # 均匀抽取最多 5 对代表句供管理员核对
     if len(ordered_hits) <= 5:
         sample_pairs = ordered_hits
     else:
@@ -638,8 +786,10 @@ def check_staged_duplicate_against_main(
         "overlap_ratio": overlap_ratio,
         "time_consistent_hits": time_consistent_hits,
         "median_offset_sec": median_offset,
+        "main_pages": sorted(deltas_by_main_page.keys()),
     }
     return {
+        "page": staged_page,
         "checked": True,
         "is_duplicate": is_duplicate,
         "reason": "duplicate_detected" if is_duplicate else "below_threshold",
@@ -648,6 +798,220 @@ def check_staged_duplicate_against_main(
         "overlap_ratio": overlap_ratio,
         "best_match": best_match,
         "sample_pairs": sample_pairs,
+    }
+
+
+def check_staged_duplicate_against_main(
+    main_db: CorpusDB,
+    staging_db: CorpusDB,
+    bvid: str,
+    up_name: str,
+    *,
+    pages: Optional[Sequence[int]] = None,
+    max_samples: int = 24,
+) -> Dict[str, Any]:
+    """第二层 FTS5 文本重合门禁：按分 P 独立抽样并与主库做文本及时间轴一致性比对."""
+    main_db.init_db()
+    staging_db.init_db()
+
+    with staging_db.session() as sconn:
+        if pages:
+            ph = ", ".join("?" for _ in pages)
+            page_filter_list = sorted({int(p) for p in pages})
+            video_pages = [
+                int(r["page"])
+                for r in sconn.execute(
+                    f"SELECT page FROM videos WHERE bvid = ? AND page IN ({ph}) ORDER BY page ASC",
+                    [bvid, *page_filter_list],
+                ).fetchall()
+            ]
+            rows = sconn.execute(
+                f"""
+                SELECT page, start_sec, end_sec, content
+                  FROM subtitles
+                 WHERE bvid = ? AND page IN ({ph})
+                 ORDER BY page ASC, start_sec ASC, id ASC
+                """,
+                [bvid, *page_filter_list],
+            ).fetchall()
+        else:
+            video_pages = [
+                int(r["page"])
+                for r in sconn.execute(
+                    "SELECT page FROM videos WHERE bvid = ? ORDER BY page ASC",
+                    (bvid,),
+                ).fetchall()
+            ]
+            rows = sconn.execute(
+                """
+                SELECT page, start_sec, end_sec, content
+                  FROM subtitles
+                 WHERE bvid = ?
+                 ORDER BY page ASC, start_sec ASC, id ASC
+                """,
+                (bvid,),
+            ).fetchall()
+
+    rows_by_page: Dict[int, List[Dict[str, Any]]] = {}
+    for r in rows:
+        rows_by_page.setdefault(int(r["page"]), []).append(dict(r))
+
+    all_pages = sorted(set(video_pages) | set(rows_by_page.keys()))
+    if not all_pages:
+        return {
+            "checked": True,
+            "is_duplicate": False,
+            "is_partial_duplicate": False,
+            "reason": "too_few_samples",
+            "total_samples": 0,
+            "matched_samples": 0,
+            "overlap_ratio": 0.0,
+            "best_match": None,
+            "sample_pairs": [],
+            "duplicate_pages": [],
+            "clean_pages": [],
+            "page_reports": [],
+        }
+
+    # 单 P 维持 max_samples（默认 24）；多 P 每 P 独立抽样上限 min(max_samples, 16)，避免后半段分 P 被摊薄漏检
+    per_page_samples = max_samples if len(all_pages) == 1 else max(10, min(max_samples, 16))
+    page_reports: List[Dict[str, Any]] = []
+
+    with main_db.session() as mconn:
+        for pg in all_pages:
+            pr = _check_single_staged_page(
+                mconn,
+                bvid,
+                up_name,
+                pg,
+                rows_by_page.get(pg, []),
+                per_page_samples=per_page_samples,
+            )
+            page_reports.append(pr)
+
+    duplicate_pages = [int(pr["page"]) for pr in page_reports if pr["is_duplicate"]]
+    clean_pages = [int(pr["page"]) for pr in page_reports if not pr["is_duplicate"]]
+    is_duplicate = bool(duplicate_pages)
+    is_partial_duplicate = bool(duplicate_pages and clean_pages)
+
+    if len(page_reports) == 1:
+        only = page_reports[0]
+        return {
+            "checked": True,
+            "is_duplicate": only["is_duplicate"],
+            "is_partial_duplicate": False,
+            "reason": only["reason"],
+            "total_samples": only["total_samples"],
+            "matched_samples": only["matched_samples"],
+            "overlap_ratio": only["overlap_ratio"],
+            "best_match": only["best_match"],
+            "sample_pairs": only["sample_pairs"],
+            "duplicate_pages": duplicate_pages,
+            "clean_pages": clean_pages,
+            "page_reports": page_reports,
+        }
+
+    if is_duplicate:
+        dup_reports = [pr for pr in page_reports if pr["is_duplicate"]]
+        # 按命中主库 BV 聚合重复分 P，挑出重合最强的主库场次作为顶层 best_match
+        by_mbv: Dict[str, List[Dict[str, Any]]] = {}
+        for pr in dup_reports:
+            bm = pr.get("best_match")
+            if bm:
+                by_mbv.setdefault(str(bm["bvid"]), []).append(pr)
+
+        top_mbv, top_prs = max(
+            by_mbv.items(),
+            key=lambda kv: (
+                sum(int(p["matched_samples"]) for p in kv[1]),
+                max(float(p["overlap_ratio"]) for p in kv[1]),
+            ),
+        )
+        lead_pr = max(top_prs, key=lambda p: (int(p["matched_samples"]), float(p["overlap_ratio"])))
+        lead_bm = dict(lead_pr["best_match"])
+
+        agg_matched = sum(int(p["matched_samples"]) for p in dup_reports)
+        agg_total = sum(int(p["total_samples"]) for p in dup_reports)
+        agg_ratio = round(agg_matched / max(1, agg_total), 4)
+        top_matched = sum(int(p["matched_samples"]) for p in top_prs)
+        top_total = sum(int(p["total_samples"]) for p in top_prs)
+        top_cons = sum(int((p["best_match"] or {}).get("time_consistent_hits", 0)) for p in top_prs)
+
+        best_match = {
+            **lead_bm,
+            "bvid": top_mbv,
+            "matched_samples": top_matched,
+            "total_samples": top_total,
+            "overlap_ratio": round(top_matched / max(1, top_total), 4),
+            "time_consistent_hits": top_cons,
+            "matched_staged_pages": [int(p["page"]) for p in top_prs],
+        }
+
+        # 从各重复分 P 轮询抽取最多 5 对代表句，确保管理员一眼看到每个重复分 P 的证据
+        sample_pairs: List[Dict[str, Any]] = []
+        round_idx = 0
+        while len(sample_pairs) < 5:
+            added = False
+            for pr in dup_reports:
+                sp = pr.get("sample_pairs") or []
+                if round_idx < len(sp):
+                    sample_pairs.append(sp[round_idx])
+                    added = True
+                    if len(sample_pairs) >= 5:
+                        break
+            if not added:
+                break
+            round_idx += 1
+
+        return {
+            "checked": True,
+            "is_duplicate": True,
+            "is_partial_duplicate": is_partial_duplicate,
+            "reason": "partial_duplicate_detected" if is_partial_duplicate else "duplicate_detected",
+            "total_samples": agg_total,
+            "matched_samples": agg_matched,
+            "overlap_ratio": agg_ratio,
+            "best_match": best_match,
+            "sample_pairs": sample_pairs,
+            "duplicate_pages": duplicate_pages,
+            "clean_pages": clean_pages,
+            "page_reports": page_reports,
+        }
+
+    # 全部无重复
+    total_samples = sum(int(pr["total_samples"]) for pr in page_reports)
+    with_hits = [pr for pr in page_reports if pr.get("best_match")]
+    if not with_hits:
+        all_too_few = all(pr["reason"] == "too_few_samples" for pr in page_reports)
+        return {
+            "checked": True,
+            "is_duplicate": False,
+            "is_partial_duplicate": False,
+            "reason": "too_few_samples" if all_too_few else "no_overlap",
+            "total_samples": total_samples,
+            "matched_samples": 0,
+            "overlap_ratio": 0.0,
+            "best_match": None,
+            "sample_pairs": [],
+            "duplicate_pages": [],
+            "clean_pages": clean_pages,
+            "page_reports": page_reports,
+        }
+
+    lead_pr = max(with_hits, key=lambda p: (int(p["matched_samples"]), float(p["overlap_ratio"])))
+    return {
+        "checked": True,
+        "is_duplicate": False,
+        "is_partial_duplicate": False,
+        "reason": "below_threshold",
+        "total_samples": total_samples,
+        "matched_samples": int(lead_pr["matched_samples"]),
+        "overlap_ratio": float(lead_pr["overlap_ratio"]),
+        "best_match": lead_pr["best_match"],
+        "sample_pairs": lead_pr["sample_pairs"],
+        "duplicate_pages": [],
+        "clean_pages": clean_pages,
+        "page_reports": page_reports,
     }
 
 
@@ -1295,6 +1659,7 @@ def resolve_staged_backfill(
     action: str,
     staging_db: Optional[CorpusDB] = None,
     pages_filter: Optional[Sequence[int]] = None,
+    discard_other_pages: bool = False,
     skip_voiceprint: bool = False,
     skip_normalize: bool = False,
     skip_optimize: bool = False,
@@ -1374,6 +1739,14 @@ def resolve_staged_backfill(
         progress_cb=progress_cb,
         stage_cb=stage_cb,
     )
+    discarded_other: Optional[Dict[str, Any]] = None
+    if discard_other_pages and pages_filter is not None:
+        discarded_other = _discard_staged_bvid(eff_staging, bvid, pages=None, vacuum=True)
+        if discarded_other.get("removed_videos", 0) > 0:
+            emit(
+                f"  [清理重复分 P] 已从暂存库移除未入库的其余分 P ({discarded_other['removed_videos']} 个分 P / "
+                f"{discarded_other['removed_subtitles']} 条字幕)"
+            )
     parts_snap = _load_parts_snapshot(main_db, bvid, staged_pages)
     if fin["status"] == "ok":
         set_stage("done", 100, f"强行入库完成：{up_name} {bvid}")
@@ -1543,18 +1916,26 @@ def backfill_manual_video(
         if dedup_report.get("is_duplicate"):
             best = dedup_report.get("best_match") or {}
             pct = int(round(float(dedup_report.get("overlap_ratio") or 0.0) * 100))
+            dup_pages = dedup_report.get("duplicate_pages") or []
+            clean_pages = dedup_report.get("clean_pages") or []
+            partial_hint = (
+                f"（仅分 P{dup_pages} 重复，分 P{clean_pages} 无重复，可选择仅入库无重复分 P）"
+                if dedup_report.get("is_partial_duplicate")
+                else ""
+            )
             msg = (
                 f"[BLOCKED] 查重拦截：暂存转录内容与主库 {best.get('bvid')} "
                 f"（{best.get('pub_date')} · {str(best.get('title') or '')[:28]}）高度重合"
-                f"（命中 {dedup_report.get('matched_samples')}/{dedup_report.get('total_samples')} 句 · {pct}%），"
-                f"已暂停声纹与入库等待人工确认（主库未受影响）。"
+                f"（命中 {dedup_report.get('matched_samples')}/{dedup_report.get('total_samples')} 句 · {pct}%）"
+                f"{partial_hint}，已暂停声纹与入库等待人工确认（主库未受影响）。"
             )
             emit(msg)
-            set_stage(
-                "blocked_duplicate",
-                70,
-                f"查重拦截：与主库 {best.get('bvid')} 高度重合（{pct}%），等待人工裁决",
+            stage_label = (
+                f"查重拦截：分 P{dup_pages} 与主库 {best.get('bvid')} 高度重合（无重复分 P{clean_pages}），等待人工裁决"
+                if dedup_report.get("is_partial_duplicate")
+                else f"查重拦截：与主库 {best.get('bvid')} 高度重合（{pct}%），等待人工裁决"
             )
+            set_stage("blocked_duplicate", 70, stage_label)
             result["status"] = "duplicate_blocked"
             result["duplicate_report"] = dedup_report
             result["parts"] = _load_parts_snapshot(eff_staging, bvid, target_pages)

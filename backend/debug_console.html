@@ -2872,11 +2872,15 @@ function renderBackfillPrecheckWarning(pre, body) {
         const badge = c.severity === 'high'
           ? '<span class="badge" style="background:#fee2e2;color:#b91c1c;">高度疑似重复</span>'
           : '<span class="badge" style="background:#fef3c7;color:#92400e;">日期/标题相近</span>';
+        const matchedPagesHtml = (Array.isArray(c.matched_pages) && c.matched_pages.length)
+          ? `<span class="badge" style="background:#ffedd5;color:#9a3412;">命中分 P: ${esc(c.matched_pages.map(p => 'P' + p).join('/'))}</span>`
+          : '';
         const reasons = (c.reasons || []).join(' · ');
         return `
           <div class="bf-cand-item">
             <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:3px;">
               ${badge}
+              ${matchedPagesHtml}
               <a class="link-btn" style="font-weight:600;padding:0;" href="${esc(c.video_url)}" target="_blank" rel="noopener noreferrer">${esc(c.bvid)} ↗</a>
               <span>日期 ${esc(c.pub_date)}</span>
               <span>· ${c.page_count} 分 P · ${esc(formatDurationZh(c.total_duration_sec))} · ${Number(c.total_lines || 0).toLocaleString()} 句字幕</span>
@@ -2937,6 +2941,14 @@ function renderBackfillDuplicateCard(st) {
 
   const best = rep.best_match;
   const pct = Math.round(Number(rep.overlap_ratio || 0) * 100);
+  const dupPages = Array.isArray(rep.duplicate_pages) ? rep.duplicate_pages : [];
+  const cleanPages = Array.isArray(rep.clean_pages) ? rep.clean_pages : [];
+  const isPartial = Boolean(rep.is_partial_duplicate && cleanPages.length);
+  const partialHtml = isPartial
+    ? `<div style="margin-top:4px;padding:6px 8px;border-radius:6px;background:#fff7ed;border:1px solid #fdba74;color:#9a3412;">
+         <b>分 P 级识别结果：</b>重复分 P：<b>${esc(dupPages.map(p => 'P' + p).join('、'))}</b>；无重复分 P：<b>${esc(cleanPages.map(p => 'P' + p).join('、'))}</b>（建议仅入库无重复分 P，自动跳过并清理重复分 P）。
+       </div>`
+    : '';
   const pairs = Array.isArray(rep.sample_pairs) ? rep.sample_pairs : [];
   const rowsHtml = pairs.map(p => `
     <tr>
@@ -2945,6 +2957,7 @@ function renderBackfillDuplicateCard(st) {
     </tr>
   `).join('');
 
+  const cleanPagesJson = JSON.stringify(cleanPages);
   box.innerHTML = `
     <div style="font-weight:700;font-size:13.5px;margin-bottom:6px;">
       🛑 FTS5 内容查重拦截：暂存转录内容与主库已有场次高度重合（已暂停声纹与入库）
@@ -2954,6 +2967,7 @@ function renderBackfillDuplicateCard(st) {
       （日期 ${esc(best.pub_date || '-')} · ${esc(best.title || '无标题')}）
       <br/>
       重合统计：抽样 <b>${rep.total_samples}</b> 句中命中 <b>${rep.matched_samples}</b> 句（重合率 <b>${pct}%</b>，时间轴一致命中 <b>${best.time_consistent_hits}</b> 句，中位偏移 ${best.median_offset_sec}s）
+      ${partialHtml}
     </div>
     ${pairs.length ? `
       <table class="bf-dup-table">
@@ -2970,34 +2984,46 @@ function renderBackfillDuplicateCard(st) {
       当前中间结果仅保存在独立暂存库 <code>data/manual_backfill_staging.db</code>，本地主库与云端公网均完全未受影响。
     </div>
     <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-      <button class="btn danger sm" id="bfDiscardBtn" onclick="resolveBackfillDuplicate('discard')">放弃并清理暂存（推荐）</button>
-      <button class="btn ok sm" id="bfCommitBtn" onclick="resolveBackfillDuplicate('commit')">仍强制入库（免重跑转录）</button>
+      ${isPartial ? `<button class="btn ok sm" id="bfCommitCleanBtn" onclick='resolveBackfillDuplicate("commit", ${cleanPagesJson}, true)'>仅入库无重复分 P (${esc(cleanPages.map(p => 'P' + p).join('、'))})（推荐）</button>` : ''}
+      <button class="btn danger sm" id="bfDiscardBtn" onclick="resolveBackfillDuplicate('discard')">放弃并清理暂存${isPartial ? '' : '（推荐）'}</button>
+      <button class="btn ${isPartial ? 'sec' : 'ok'} sm" id="bfCommitBtn" onclick="resolveBackfillDuplicate('commit')">${isPartial ? '仍全量强制入库' : '仍强制入库（免重跑转录）'}</button>
     </div>
   `;
   box.classList.remove('hidden');
 }
 
-async function resolveBackfillDuplicate(action) {
+async function resolveBackfillDuplicate(action, pages = null, discardOtherPages = false) {
   if (action === 'commit') {
-    if (!window.confirm('确认忽略查重拦截、将该视频强行合入本地主库？\n（将直接复用暂存库已转录字幕，跳过 Qwen3 直接执行声纹打分、词表纠错与原子合入）')) {
+    const confirmMsg = (Array.isArray(pages) && pages.length)
+      ? `确认仅将无重复分 P（${pages.map(p => 'P' + p).join('、')}）声纹打分并合入本地主库，同时清理其余重复分 P 的暂存？`
+      : '确认忽略查重拦截、将该视频全量强行合入本地主库？\n（将直接复用暂存库已转录字幕，跳过 Qwen3 直接执行声纹打分、词表纠错与原子合入）';
+    if (!window.confirm(confirmMsg)) {
       return;
     }
   }
   const dBtn = document.getElementById('bfDiscardBtn');
   const cBtn = document.getElementById('bfCommitBtn');
+  const ccBtn = document.getElementById('bfCommitCleanBtn');
   if (dBtn) dBtn.disabled = true;
   if (cBtn) cBtn.disabled = true;
+  if (ccBtn) ccBtn.disabled = true;
 
   try {
+    const payload = { action, bvid: lastBackfillBvid || null };
+    if (Array.isArray(pages) && pages.length) {
+      payload.pages = pages;
+      payload.discard_other_pages = Boolean(discardOtherPages);
+    }
     const r = await fetch('/api/v1/admin/videos/backfill/resolve', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ action, bvid: lastBackfillBvid || null })
+      body: JSON.stringify(payload)
     });
     const data = await r.json();
     if (!r.ok) {
       if (dBtn) dBtn.disabled = false;
       if (cBtn) cBtn.disabled = false;
+      if (ccBtn) ccBtn.disabled = false;
       showToast(data.detail || '提交人工裁决失败', true);
       return;
     }
@@ -3005,7 +3031,8 @@ async function resolveBackfillDuplicate(action) {
       showToast(`已放弃 ${data.bvid || ''} 并清理暂存库（主库零改动）✓`);
       await pollBackfillStatus();
     } else {
-      showToast(`已启动免重跑转录强行入库：${data.bvid || ''}（声纹打分 + 纠错 + 原子合入）`);
+      const scope = (Array.isArray(pages) && pages.length) ? `仅无重复分 P (${pages.map(p => 'P' + p).join('、')})` : '免重跑转录强行入库';
+      showToast(`已启动${scope}：${data.bvid || ''}（声纹打分 + 纠错 + 原子合入）`);
       await pollBackfillStatus();
       if (backfillTimer) clearInterval(backfillTimer);
       backfillTimer = setInterval(pollBackfillStatus, 2000);
@@ -3013,6 +3040,7 @@ async function resolveBackfillDuplicate(action) {
   } catch (err) {
     if (dBtn) dBtn.disabled = false;
     if (cBtn) cBtn.disabled = false;
+    if (ccBtn) ccBtn.disabled = false;
     showToast('请求裁决接口失败', true);
   }
 }
