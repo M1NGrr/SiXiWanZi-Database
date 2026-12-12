@@ -5,6 +5,7 @@ __pycache__/
 .pytest_cache/
 .env
 .cloud_sync.env
+HANDOVER.md
 *.bat
 data/*.db
 data/*.db-wal
