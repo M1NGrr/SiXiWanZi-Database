@@ -3024,3 +3024,214 @@ def test_manual_backfill_per_part_cross_midnight_dedup(tmp_path: Path) -> None:
     # 暂存库应彻底清空（含未入库的 P3/P4）
     for pg in (1, 2, 3, 4):
         assert staging_db.get_video("BV1COMMYY0919", pg) is None
+
+
+def test_live_sessions_mapping_merge_split_lock_and_delta_sync(tmp_path: Path) -> None:
+    """验证全局直播场次映射：跨 BV 合并（含官方+民间排序）、单 BV 拆多场、人工锁保护、增量归类与云端差量热同步."""
+    from sixiwanzi_corpus.db import VideoRecord
+    from sixiwanzi_corpus.sessions import (
+        assign_part_to_session,
+        assign_sessions_for_parts,
+        get_session_manifest,
+        rebuild_live_sessions,
+    )
+    from sixiwanzi_corpus.sync_delta import apply_delta, build_manifest, export_delta
+
+    local_db = CorpusDB(tmp_path / "local_sess.db")
+    cloud_db = CorpusDB(tmp_path / "cloud_sess.db")
+    local_db.init_db()
+    cloud_db.init_db()
+
+    # 1. 构造：官方 P1 + 民间 P2/P3 同标题互补、同日不同标题（不得误合）、以及单 BV 内含 2 场（相隔 >4h 自动拆场）
+    local_db.save_video_and_subtitles(
+        VideoRecord(
+            bvid="BV1OFFGTA001",
+            page=1,
+            cid=1001,
+            up_name="恬豆",
+            pub_date="2026-11-29",
+            pub_ts=1795959555,
+            duration_sec=5226,
+            title="【直播回放】五星号市民【gta6】 2026年11月29日20点场",
+            part_title="【直播回放】五星号市民【gta6】 2026年11月29日20点场",
+            subtitle_lan="asr-qwen3-1.7b",
+            subtitle_status="ok",
+            scene_type="solo",
+            voiceprint_status="done",
+            song_filter_status="done",
+            extra_meta={"community_upload": False},
+        ),
+        [],
+    )
+    for pg in (2, 3):
+        local_db.save_video_and_subtitles(
+            VideoRecord(
+                bvid="BV1COMMGTA02",
+                page=pg,
+                cid=2000 + pg,
+                up_name="恬豆",
+                pub_date="2026-11-29",
+                pub_ts=1795924800,
+                duration_sec=5400,
+                title="【恬豆发芽了】【无弹幕】五星号市民「gta6」—26.11.29直播回放",
+                part_title=f"P{pg}",
+                subtitle_lan="asr-qwen3-1.7b",
+                subtitle_status="ok",
+                scene_type="solo",
+                voiceprint_status="done",
+                song_filter_status="done",
+                extra_meta={"community_upload": True},
+            ),
+            [],
+        )
+    # 同日不同标题（白天逛展），绝不能与晚上 gta6 误合
+    local_db.save_video_and_subtitles(
+        VideoRecord(
+            bvid="BV1OFFDAY003",
+            page=1,
+            cid=3001,
+            up_name="恬豆",
+            pub_date="2026-11-29",
+            pub_ts=1795932000,
+            duration_sec=3600,
+            title="【直播回放】逛逛漫展！ 2026年11月29日14点场",
+            part_title="【直播回放】逛逛漫展！ 2026年11月29日14点场",
+            subtitle_lan="asr-qwen3-1.7b",
+            subtitle_status="ok",
+            scene_type="group",
+            voiceprint_status="done",
+            song_filter_status="done",
+            extra_meta={"community_upload": False},
+        ),
+        [],
+    )
+    # 单 BV 含两场（P1 下午 14:00，P2 晚上 21:00，间隔 >4h -> 应自动拆为 2 场）
+    local_db.save_video_and_subtitles(
+        VideoRecord(
+            bvid="BV1MULTISESS",
+            page=1,
+            cid=4001,
+            up_name="又一",
+            pub_date="2026-08-01",
+            pub_ts=1785560000,
+            duration_sec=3600,
+            title="【又一充电中】8月1日双场合集",
+            part_title="录制-23771092-20260801-140000-000-下午歌回-弹幕版",
+            subtitle_lan="asr-qwen3-1.7b",
+            subtitle_status="ok",
+            scene_type="solo",
+            voiceprint_status="done",
+            song_filter_status="done",
+            extra_meta={"community_upload": True},
+        ),
+        [],
+    )
+    local_db.save_video_and_subtitles(
+        VideoRecord(
+            bvid="BV1MULTISESS",
+            page=2,
+            cid=4002,
+            up_name="又一",
+            pub_date="2026-08-01",
+            pub_ts=1785560000,
+            duration_sec=3600,
+            title="【又一充电中】8月1日双场合集",
+            part_title="录制-23771092-20260801-210000-000-晚间杂谈-弹幕版",
+            subtitle_lan="asr-qwen3-1.7b",
+            subtitle_status="ok",
+            scene_type="solo",
+            voiceprint_status="done",
+            song_filter_status="done",
+            extra_meta={"community_upload": True},
+        ),
+        [],
+    )
+
+    rep = rebuild_live_sessions(local_db, dry_run=False)
+    assert rep["sessions_built"] == 4
+    assert rep["cross_bv_merged_sessions"] == 1
+    assert rep["official_community_merges"] == 1
+    assert rep["intra_bv_splits"] == 1
+
+    # 验证 v_session_manifest 扁平视图：gta6 官方 P1 排第 1，民间 P2/P3 排第 2/3
+    merged_rows = get_session_manifest(local_db, merged_only=True)
+    assert len(merged_rows) == 3
+    assert [(r["segment_order"], r["bvid"], r["page"], r["source_type"]) for r in merged_rows] == [
+        (1, "BV1OFFGTA001", 1, "official"),
+        (2, "BV1COMMGTA02", 2, "community"),
+        (3, "BV1COMMGTA02", 3, "community"),
+    ]
+    gta_sid = merged_rows[0]["session_id"]
+
+    # 2. 人工拆分/改名并锁定，再次 rebuild_live_sessions 不得覆盖人工锁定项
+    assign_part_to_session(
+        local_db,
+        bvid="BV1OFFDAY003",
+        pages=[1],
+        session_id="td_custom_bw",
+        session_title="漫展特别直播",
+        lock=True,
+    )
+    rep2 = rebuild_live_sessions(local_db, dry_run=False)
+    assert rep2["locked_parts_preserved"] == 1
+    locked_rows = get_session_manifest(local_db, session_id="td_custom_bw")
+    assert len(locked_rows) == 1
+    assert locked_rows[0]["session_title"] == "漫展特别直播"
+
+    # 3. 增量合入新分 P（同 BV 追加 P4），自动挂接到已有 gta_sid
+    local_db.save_video_and_subtitles(
+        VideoRecord(
+            bvid="BV1COMMGTA02",
+            page=4,
+            cid=2004,
+            up_name="恬豆",
+            pub_date="2026-11-29",
+            pub_ts=1795924800,
+            duration_sec=2100,
+            title="【恬豆发芽了】【无弹幕】五星号市民「gta6」—26.11.29直播回放",
+            part_title="P4",
+            subtitle_lan="asr-qwen3-1.7b",
+            subtitle_status="ok",
+            scene_type="solo",
+            voiceprint_status="done",
+            song_filter_status="done",
+            extra_meta={"community_upload": True},
+        ),
+        [],
+    )
+    inc = assign_sessions_for_parts(local_db, [("BV1COMMGTA02", 4)])
+    assert inc["assigned_parts"] == 1
+    assert inc["attached_sessions"] == 1
+    gta_after = get_session_manifest(local_db, session_id=gta_sid)
+    assert [r["page"] for r in gta_after] == [1, 2, 3, 4]
+
+    # 4. 差量热同步到云端（包括纯场次改动时的同步收敛）
+    delta_file = tmp_path / "sess_delta.json.gz"
+    exp = export_delta(local_db, build_manifest(cloud_db), delta_file)
+    assert exp["sessions_changed"] is True
+    assert exp["sessions_exported"] == 4
+    app = apply_delta(cloud_db, delta_file)
+    assert app["sessions_applied"] == 4
+    assert app["session_segments_applied"] == 7
+    cloud_manifest = get_session_manifest(cloud_db, session_id=gta_sid)
+    assert len(cloud_manifest) == 4
+
+    # 再次导出应完全收敛（parts_changed=0 且 sessions_changed=False）
+    exp2 = export_delta(local_db, build_manifest(cloud_db), delta_file)
+    assert exp2["parts_changed"] == 0
+    assert exp2["sessions_changed"] is False
+
+    # 仅改人工场次标题不改 videos 表时，export_delta 仍应感知 sessions_changed=True 并热同步
+    assign_part_to_session(
+        local_db,
+        bvid="BV1OFFDAY003",
+        pages=[1],
+        session_id="td_custom_bw",
+        session_title="漫展特别直播（修订）",
+        lock=True,
+    )
+    exp3 = export_delta(local_db, build_manifest(cloud_db), delta_file)
+    assert exp3["parts_changed"] == 0
+    assert exp3["sessions_changed"] is True
+    apply_delta(cloud_db, delta_file)
+    assert get_session_manifest(cloud_db, session_id="td_custom_bw")[0]["session_title"] == "漫展特别直播（修订）"

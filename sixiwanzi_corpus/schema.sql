@@ -164,3 +164,73 @@ CREATE TABLE IF NOT EXISTS subtitle_resegment_snapshots (
     after_json  TEXT    NOT NULL,
     created_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
+
+
+-- 7. 全局直播场次主表（统一跨 BV 归档与单 BV 多场次拆分，供下载/归档服务与后续场次视图消费）
+CREATE TABLE IF NOT EXISTS live_sessions (
+    session_id       TEXT    PRIMARY KEY,                 -- 稳定语义化场次 ID，如 yy_20261201_21
+    up_name          TEXT    NOT NULL,                    -- 归属成员简称（沐霂/又一/恬豆/梨安）
+    live_date        TEXT    NOT NULL,                    -- 开播日期 YYYY-MM-DD（跨午夜以开播日为准）
+    live_start_time  TEXT    NOT NULL,                    -- 实际开播时间 YYYY-MM-DD HH:MM:SS（按精度补零）
+    time_precision   TEXT    NOT NULL DEFAULT 'hour',     -- second | minute | hour | date
+    session_title    TEXT    NOT NULL DEFAULT '',         -- 清洗后的统一直播标题
+    scene_type       TEXT    NOT NULL DEFAULT 'unknown',  -- solo | group | unknown
+    is_locked        INTEGER NOT NULL DEFAULT 0,          -- 1=人工锁定，自动重建不覆盖
+    notes            TEXT    NOT NULL DEFAULT '',
+    created_at       TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at       TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_live_sessions_up_time
+    ON live_sessions (up_name, live_start_time DESC);
+
+CREATE INDEX IF NOT EXISTS idx_live_sessions_date
+    ON live_sessions (live_date DESC, live_start_time DESC);
+
+
+-- 8. 视频分 P ↔ 直播场次映射表（原生支持多对多：1 场多 BV & 1 BV 多场）
+CREATE TABLE IF NOT EXISTS session_video_segments (
+    bvid             TEXT    NOT NULL,
+    page             INTEGER NOT NULL DEFAULT 1,
+    cid              INTEGER,
+    session_id       TEXT    NOT NULL,
+    segment_order    INTEGER NOT NULL DEFAULT 1,          -- 场次内播放顺序（1, 2, 3...）
+    source_type      TEXT    NOT NULL DEFAULT 'official', -- official | community
+    part_start_time  TEXT    NOT NULL DEFAULT '',         -- 该分 P 解析/估算开播时间
+    match_reason     TEXT    NOT NULL DEFAULT 'single_bv',-- single_bv | same_title_merge | manual
+    is_locked        INTEGER NOT NULL DEFAULT 0,          -- 1=人工锁定，自动重建不覆盖
+    updated_at       TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (bvid, page),
+    FOREIGN KEY (session_id) REFERENCES live_sessions (session_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_segments_session
+    ON session_video_segments (session_id, segment_order ASC);
+
+
+-- 9. 面向录播下载/归档服务的扁平只读场次映射视图（自动过滤已隐藏分 P）
+CREATE VIEW IF NOT EXISTS v_session_manifest AS
+SELECT s.session_id,
+       s.up_name,
+       s.live_date,
+       s.live_start_time,
+       s.time_precision,
+       s.session_title,
+       s.scene_type,
+       m.segment_order,
+       m.bvid,
+       m.page,
+       COALESCE(v.cid, m.cid) AS cid,
+       v.duration_sec,
+       m.source_type,
+       m.part_start_time,
+       v.subtitle_status,
+       v.line_count,
+       v.title AS raw_title,
+       v.part_title AS raw_part_title,
+       m.match_reason
+  FROM session_video_segments AS m
+  JOIN live_sessions AS s ON s.session_id = m.session_id
+  JOIN videos AS v ON v.bvid = m.bvid AND v.page = m.page
+ WHERE v.is_visible = 1
+   AND v.subtitle_status IN ('ok', 'asr_empty');

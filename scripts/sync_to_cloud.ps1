@@ -158,12 +158,14 @@ while ($true) {
     $ExportInfo = ($ExportOut -join "`n") | ConvertFrom-Json
 
     $TotalChangedNow = [int]$ExportInfo.parts_total_changed
+    $SessionsChanged = [bool]$ExportInfo.sessions_changed
     if ($Round -eq 1) {
-        Write-Host ("    本地分P: {0} | 云端分P: {1} | 需同步分P: {2}（新增 {3}，更新 {4}）" -f `
+        $SessTag = if ($SessionsChanged) { " | 场次映射待同步" } else { "" }
+        Write-Host ("    本地分P: {0} | 云端分P: {1} | 需同步分P: {2}（新增 {3}，更新 {4}）{5}" -f `
             $ExportInfo.local_parts, $ExportInfo.remote_parts, $TotalChangedNow, `
-            $ExportInfo.parts_new, $ExportInfo.parts_updated) -ForegroundColor White
+            $ExportInfo.parts_new, $ExportInfo.parts_updated, $SessTag) -ForegroundColor White
 
-        if ([int]$ExportInfo.parts_changed -eq 0) {
+        if ([int]$ExportInfo.parts_changed -eq 0 -and -not $SessionsChanged) {
             Remove-Item -Force -ErrorAction SilentlyContinue $ManifestFile, $DeltaFile
             Write-Host "`n[OK] 云端数据库已与本地 100% 一致，无需上传任何数据！" -ForegroundColor Green
             $summaryJson = @{
@@ -176,11 +178,11 @@ while ($true) {
             Write-Output "[CLOUD_SYNC_JSON] $summaryJson"
             exit 0
         }
-    } elseif ([int]$ExportInfo.parts_changed -eq 0) {
+    } elseif ([int]$ExportInfo.parts_changed -eq 0 -and -not $SessionsChanged) {
         break
     }
 
-    if ($PrevTotalChanged -ge 0 -and $TotalChangedNow -ge $PrevTotalChanged) {
+    if ($PrevTotalChanged -ge 0 -and $TotalChangedNow -ge $PrevTotalChanged -and -not ($TotalChangedNow -eq 0 -and $SessionsChanged)) {
         throw "分批增量同步未收敛（上轮剩余 $PrevTotalChanged 分P，本轮仍为 $TotalChangedNow 分P），已中止以防死循环。"
     }
     $PrevTotalChanged = $TotalChangedNow

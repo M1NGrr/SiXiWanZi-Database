@@ -31,6 +31,7 @@ from .config import AppConfig, PROJECT_ROOT
 from .db import CorpusDB, VideoRecord
 from .normalizer import run_corpus_normalization
 from .search import format_sec_hms
+from .sessions import assign_sessions_for_parts
 from .sync_delta import VIDEO_COLS
 from .tokenizer import tokenize_for_fts, tokenize_list
 from .voiceprint import run_voiceprint_scoring
@@ -1518,6 +1519,15 @@ def _commit_staged_bvid_to_main(
 
     _discard_staged_bvid(staging_db, bvid, pages=committed_pages, vacuum=True)
 
+    session_res: Optional[Dict[str, Any]] = None
+    if committed_parts > 0 and committed_pages:
+        try:
+            session_res = assign_sessions_for_parts(
+                main_db, [(bvid, int(pg)) for pg in committed_pages]
+            )
+        except Exception as exc:
+            emit(f"  [WARN] 自动归类直播场次失败（不影响字幕入库）: {exc}")
+
     opt_res: Dict[str, Any] = {"ran": False}
     if optimize_main and committed_parts > 0:
         opt_res = {"ran": True, **main_db.optimize_db()}
@@ -1527,6 +1537,7 @@ def _commit_staged_bvid_to_main(
         "committed_subtitles": committed_subtitles,
         "skipped_existing_ok": skipped_existing_ok,
         "committed_pages": committed_pages,
+        "sessions_assigned": session_res,
         "optimize": opt_res,
     }
 

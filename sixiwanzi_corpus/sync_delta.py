@@ -4,14 +4,44 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from .db import CorpusDB
 from .tokenizer import tokenize_for_fts
+
+SESSION_COLS = (
+    "session_id",
+    "up_name",
+    "live_date",
+    "live_start_time",
+    "time_precision",
+    "session_title",
+    "scene_type",
+    "is_locked",
+    "notes",
+    "created_at",
+    "updated_at",
+)
+
+SESSION_SEG_COLS = (
+    "bvid",
+    "page",
+    "cid",
+    "session_id",
+    "segment_order",
+    "source_type",
+    "part_start_time",
+    "match_reason",
+    "is_locked",
+    "updated_at",
+)
+
+_SESSIONS_META_KEY = "__sessions_meta__"
 
 VIDEO_COLS = (
     "bvid",
@@ -45,6 +75,42 @@ def _part_key(bvid: str, page: int) -> str:
     return f"{bvid}#{int(page)}"
 
 
+def _compute_sessions_digest(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
+    """计算全局直播场次表（live_sessions + session_video_segments）的轻量签名，供增量同步判别变化."""
+    try:
+        s_cnt = int(conn.execute("SELECT COUNT(*) FROM live_sessions").fetchone()[0] or 0)
+        seg_cnt = int(conn.execute("SELECT COUNT(*) FROM session_video_segments").fetchone()[0] or 0)
+    except sqlite3.OperationalError:
+        return None
+    if s_cnt == 0 and seg_cnt == 0:
+        return None
+
+    h = hashlib.sha1()
+    for r in conn.execute(
+        """
+        SELECT session_id, up_name, live_date, live_start_time, time_precision,
+               session_title, scene_type, is_locked, notes
+          FROM live_sessions
+         ORDER BY session_id ASC
+        """
+    ):
+        h.update(
+            f"S|{r[0]}|{r[1]}|{r[2]}|{r[3]}|{r[4]}|{r[5]}|{r[6]}|{r[7]}|{r[8]}\n".encode("utf-8")
+        )
+    for r in conn.execute(
+        """
+        SELECT bvid, page, cid, session_id, segment_order,
+               source_type, part_start_time, match_reason, is_locked
+          FROM session_video_segments
+         ORDER BY bvid ASC, page ASC
+        """
+    ):
+        h.update(
+            f"M|{r[0]}|{r[1]}|{r[2]}|{r[3]}|{r[4]}|{r[5]}|{r[6]}|{r[7]}|{r[8]}\n".encode("utf-8")
+        )
+    return {"sessions": s_cnt, "segments": seg_cnt, "sha1": h.hexdigest()}
+
+
 def build_manifest(db: CorpusDB) -> Dict[str, Dict[str, Any]]:
     """导出当前数据库所有分 P 的轻量签名清单（3,300+ 行耗时 <5ms，约 50KB）."""
     db.init_db()
@@ -66,6 +132,9 @@ def build_manifest(db: CorpusDB) -> Dict[str, Dict[str, Any]]:
                 "is_visible": int(r["is_visible"] if r["is_visible"] is not None else 1),
                 "voiceprint_status": str(r["voiceprint_status"] or "none"),
             }
+        sess_meta = _compute_sessions_digest(conn)
+        if sess_meta is not None:
+            manifest[_SESSIONS_META_KEY] = sess_meta
     return manifest
 
 
@@ -92,12 +161,19 @@ def export_delta(
     max_parts > 0 时分批导出（防止超大批量清洗后单包 JSON 在低配云主机上反序列化 OOM）。
     """
     local_manifest = build_manifest(db)
+    local_sess_meta = local_manifest.get(_SESSIONS_META_KEY)
+    remote_sess_meta = remote_manifest.get(_SESSIONS_META_KEY)
+    sessions_changed = bool(local_sess_meta and local_sess_meta != remote_sess_meta)
+
+    local_part_keys = {k: v for k, v in local_manifest.items() if not k.startswith("__")}
+    remote_part_keys = {k: v for k, v in remote_manifest.items() if not k.startswith("__")}
+
     changed_keys: List[Tuple[str, int]] = []
     new_parts = 0
     updated_parts = 0
 
-    for key, loc in local_manifest.items():
-        rem = remote_manifest.get(key)
+    for key, loc in local_part_keys.items():
+        rem = remote_part_keys.get(key)
         if _is_part_changed(loc, rem):
             bvid, page_str = key.rsplit("#", 1)
             changed_keys.append((bvid, int(page_str)))
@@ -158,15 +234,39 @@ def export_delta(
                     }
                 )
 
+    # 仅在最后一批（parts_remaining == 0）且场次映射有变动时附带轻量场次整表快照（~80 KB gzip）
+    sessions_sync_payload: Optional[Dict[str, Any]] = None
+    sessions_exported = 0
+    if sessions_changed and parts_remaining == 0:
+        s_cols_sql = ", ".join(SESSION_COLS)
+        m_cols_sql = ", ".join(SESSION_SEG_COLS)
+        with db.session() as conn:
+            s_rows = [
+                [r[c] for c in SESSION_COLS]
+                for r in conn.execute(
+                    f"SELECT {s_cols_sql} FROM live_sessions ORDER BY session_id ASC"
+                ).fetchall()
+            ]
+            m_rows = [
+                [r[c] for c in SESSION_SEG_COLS]
+                for r in conn.execute(
+                    f"SELECT {m_cols_sql} FROM session_video_segments ORDER BY bvid ASC, page ASC"
+                ).fetchall()
+            ]
+        sessions_sync_payload = {"sessions": s_rows, "segments": m_rows}
+        sessions_exported = len(s_rows)
+
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    payload: Dict[str, Any] = {
         "version": 1,
         "exported_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "parts_count": len(parts_payload),
         "subtitles_count": total_subtitles,
         "parts": parts_payload,
     }
+    if sessions_sync_payload is not None:
+        payload["sessions_sync"] = sessions_sync_payload
     raw_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     with gzip.open(out, "wb", compresslevel=6) as gz:
         gz.write(raw_bytes)
@@ -175,14 +275,16 @@ def export_delta(
     return {
         "status": "ok",
         "out_path": str(out),
-        "local_parts": len(local_manifest),
-        "remote_parts": len(remote_manifest),
+        "local_parts": len(local_part_keys),
+        "remote_parts": len(remote_part_keys),
         "parts_changed": len(parts_payload),
         "parts_total_changed": total_changed,
         "parts_remaining": parts_remaining,
         "parts_new": new_parts,
         "parts_updated": updated_parts,
         "subtitles_exported": total_subtitles,
+        "sessions_changed": sessions_changed,
+        "sessions_exported": sessions_exported,
         "delta_size_kb": size_kb,
     }
 
@@ -297,11 +399,44 @@ def apply_delta(
         finally:
             conn.close()
 
+    sessions_applied = 0
+    session_segments_applied = 0
+    sessions_sync = payload.get("sessions_sync")
+    if isinstance(sessions_sync, dict):
+        s_rows = sessions_sync.get("sessions") or []
+        m_rows = sessions_sync.get("segments") or []
+        s_cols_sql = ", ".join(SESSION_COLS)
+        s_ph = ", ".join("?" for _ in SESSION_COLS)
+        m_cols_sql = ", ".join(SESSION_SEG_COLS)
+        m_ph = ", ".join("?" for _ in SESSION_SEG_COLS)
+        with db.session() as conn:
+            conn.execute("DELETE FROM session_video_segments")
+            conn.execute("DELETE FROM live_sessions")
+            if s_rows:
+                conn.executemany(
+                    f"INSERT INTO live_sessions ({s_cols_sql}) VALUES ({s_ph})",
+                    s_rows,
+                )
+            if m_rows:
+                conn.executemany(
+                    f"INSERT INTO session_video_segments ({m_cols_sql}) VALUES ({m_ph})",
+                    m_rows,
+                )
+        sessions_applied = len(s_rows)
+        session_segments_applied = len(m_rows)
+        conn = db.connect()
+        try:
+            conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+        finally:
+            conn.close()
+
     st = db.get_stats()
     return {
         "status": "ok",
         "parts_applied": parts_applied,
         "subtitles_inserted": subtitles_inserted,
+        "sessions_applied": sessions_applied,
+        "session_segments_applied": session_segments_applied,
         "live_stats": {
             "subtitles_total": st["subtitles_total"],
             "video_parts_ok": st["video_parts_ok"],

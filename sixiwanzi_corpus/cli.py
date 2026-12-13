@@ -25,6 +25,7 @@ from .manual_backfill import (
 )
 from .normalizer import run_corpus_normalization
 from .search import SearchQuery, SearchService
+from .sessions import assign_part_to_session, rebuild_live_sessions
 from .sync_delta import apply_delta, build_manifest, export_delta
 from .voiceprint import (
     DEFAULT_MODEL_PATH,
@@ -457,6 +458,43 @@ def cmd_tag_group_streams(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_rebuild_sessions(args: argparse.Namespace) -> int:
+    """全量试算或重建全局直播场次索引（live_sessions + session_video_segments + v_session_manifest）."""
+    cfg = load_config(db_path=args.db)
+    db = CorpusDB(cfg.db_path)
+    res = rebuild_live_sessions(
+        db,
+        dry_run=bool(args.dry_run),
+        force_locked=bool(args.force_locked),
+    )
+    _print_json(res)
+    return 0
+
+
+def cmd_assign_session(args: argparse.Namespace) -> int:
+    """人工将指定 BV / 分 P 合入已有场次或拆分为新场次，并默认加锁保护."""
+    cfg = load_config(db_path=args.db)
+    db = CorpusDB(cfg.db_path)
+    pages = [int(p) for p in args.pages.split(",") if p.strip()] if args.pages else None
+    try:
+        res = assign_part_to_session(
+            db,
+            bvid=extract_bvid(args.bvid),
+            pages=pages,
+            session_id=args.session_id,
+            session_title=args.title,
+            live_start_time=args.start_time,
+            segment_order_start=args.order,
+            lock=not bool(args.unlock),
+            notes=args.note or "",
+        )
+    except ValueError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 2
+    _print_json(res)
+    return 0
+
+
 def cmd_sync_manifest(args: argparse.Namespace) -> int:
     cfg = load_config(db_path=args.db)
     db = CorpusDB(cfg.db_path)
@@ -690,6 +728,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_grp.add_argument("--dry-run", action="store_true", help="仅预览统计与样例，不写入数据库")
     p_grp.add_argument("--force-locked", action="store_true", help="强制覆盖 scene_locked=1 的人工锁定场次")
     p_grp.set_defaults(func=cmd_tag_group_streams)
+
+    p_rsess = sub.add_parser(
+        "rebuild-sessions",
+        help="全量试算或重建全局直播场次映射索引（live_sessions + session_video_segments + v_session_manifest）",
+    )
+    p_rsess.add_argument("--dry-run", action="store_true", help="仅预览跨 BV 合并与统计，不写入数据库")
+    p_rsess.add_argument("--force-locked", action="store_true", help="强制覆盖 is_locked=1 的人工锁定场次")
+    p_rsess.set_defaults(func=cmd_rebuild_sessions)
+
+    p_asess = sub.add_parser(
+        "assign-session",
+        help="人工调整指定 BV/分 P 的直播场次归属（支持合场、单 BV 拆多场、改标题与调序，默认加锁）",
+    )
+    p_asess.add_argument("bvid", help="目标 BV 号或 B 站链接")
+    p_asess.add_argument("--pages", default=None, help="可选：仅调整指定分 P（逗号分隔，如 3,4）")
+    p_asess.add_argument("--session-id", default=None, help="目标场次 ID（留空则自动生成新场次，实现单 BV 拆多场）")
+    p_asess.add_argument("--title", default=None, help="可选：设置或修改统一直播标题")
+    p_asess.add_argument("--start-time", default=None, help="可选：设置开播时间 YYYY-MM-DD HH:MM:SS")
+    p_asess.add_argument("--order", type=int, default=None, help="可选：设置起始播放顺序 segment_order")
+    p_asess.add_argument("--unlock", action="store_true", help="不加人工锁（默认加锁防重建覆盖）")
+    p_asess.add_argument("--note", default="", help="可选备注")
+    p_asess.set_defaults(func=cmd_assign_session)
 
     p_manifest = sub.add_parser("sync-manifest", help="导出当前数据库分 P 清单（用于增量同步比对）")
     p_manifest.add_argument("--out", default=None, help="写入指定文件路径（不填则直接输出到 stdout）")

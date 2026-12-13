@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from .bilibili_client import BilibiliClient
 from .config import AppConfig, PROJECT_ROOT, load_config
 from .db import CorpusDB, VideoRecord
+from .sessions import assign_sessions_for_parts
 from .sync_delta import VIDEO_COLS
 from .tokenizer import tokenize_for_fts
 
@@ -510,6 +511,14 @@ def commit_completed_from_cache(
         finally:
             conn.close()
 
+    # 为新合入的分 P 自动分配直播场次索引（毫秒级、零 GPU）
+    session_res = None
+    if committed_keys:
+        try:
+            session_res = assign_sessions_for_parts(main_db, committed_keys)
+        except Exception as exc:
+            emit(f"  [WARN] 自动归类直播场次失败（不影响字幕入库）: {exc}")
+
     opt_res = None
     if optimize_main and committed_ok_parts > 0:
         opt_res = main_db.optimize_db()
@@ -521,6 +530,7 @@ def commit_completed_from_cache(
         "committed_terminal_parts": committed_terminal_parts,
         "committed_subtitles": committed_subtitles,
         "skipped_existing_ok": skipped_existing_ok,
+        "sessions_assigned": session_res,
         "main_optimized": opt_res is not None,
         "cache_remaining": remaining_stats,
     }
