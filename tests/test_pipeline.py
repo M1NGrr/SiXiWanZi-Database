@@ -3289,3 +3289,96 @@ def test_live_sessions_mapping_merge_split_lock_and_delta_sync(tmp_path: Path) -
         (1, "BV1SHORTNO13", "no_subtitle"),
         (2, "BV1LONGLATE2", "ok"),
     ]
+
+    # 6. 回归测试：ID 稳定性（增补同小时字母序靠前短片不抢占旧 ID / 重复重建幂等 / 合场沿用旧 ID / 拆场不复用旧 ID）
+    stab_db = CorpusDB(tmp_path / "stab_sess.db")
+    stab_db.init_db()
+    stab_db.save_video_and_subtitles(
+        VideoRecord(
+            bvid="BV1Rr421M7nT",
+            page=1,
+            cid=1655684708,
+            up_name="沐霂",
+            pub_date="2024-08-20",
+            pub_ts=1724160060,
+            duration_sec=1396,
+            title="【直播回放】跑 2024年08月20日14点场",
+            part_title="【直播回放】跑 2024年08月20日14点场",
+            subtitle_lan="asr-qwen3-1.7b",
+            subtitle_status="ok",
+            is_visible=1,
+            extra_meta={"community_upload": False},
+        ),
+        [],
+    )
+    r_init = rebuild_live_sessions(stab_db, dry_run=False)
+    assert r_init["id_reuse_violations"] == []
+    assert get_session_manifest(stab_db)[0]["session_id"] == "mm_20240820_14"
+
+    # (a) 增补同小时且 BV 字母序更靠前的 13s 短片 -> 旧《跑》必须保留 mm_20240820_14，短片拿 mm_20240820_14_2
+    stab_db.save_video_and_subtitles(
+        VideoRecord(
+            bvid="BV17Z421K7n2",
+            page=1,
+            cid=1655659932,
+            up_name="沐霂",
+            pub_date="2024-08-20",
+            pub_ts=1724136634,
+            duration_sec=13,
+            title="【直播回放】黑神话打不过就跑 2024年08月20日14点场",
+            part_title="【直播回放】黑神话打不过就跑 2024年08月20日14点场",
+            subtitle_lan="",
+            subtitle_status="no_subtitle",
+            is_visible=1,
+            extra_meta={"community_upload": False},
+        ),
+        [],
+    )
+    r_add = rebuild_live_sessions(stab_db, dry_run=False)
+    assert r_add["id_reuse_violations"] == []
+    sid_by_bv = {r["bvid"]: r["session_id"] for r in get_session_manifest(stab_db)}
+    assert sid_by_bv["BV1Rr421M7nT"] == "mm_20240820_14"
+    assert sid_by_bv["BV17Z421K7n2"] == "mm_20240820_14_2"
+
+    # (b) 重复重建完全幂等
+    r_idem = rebuild_live_sessions(stab_db, dry_run=False)
+    assert r_idem["id_reuse_violations"] == []
+    assert {r["bvid"]: r["session_id"] for r in get_session_manifest(stab_db)} == sid_by_bv
+
+    # (c) 合场：新增同标题续播段 -> 合并入 mm_20240820_14 且零违例
+    stab_db.save_video_and_subtitles(
+        VideoRecord(
+            bvid="BV14M4m1y7AT",
+            page=1,
+            cid=1655685665,
+            up_name="沐霂",
+            pub_date="2024-08-20",
+            pub_ts=1724137899,
+            duration_sec=64,
+            title="【直播回放】跑 2024年08月20日15点场",
+            part_title="【直播回放】跑 2024年08月20日15点场",
+            subtitle_lan="asr-qwen3-1.7b",
+            subtitle_status="ok",
+            is_visible=1,
+            extra_meta={"community_upload": False},
+        ),
+        [],
+    )
+    r_merge = rebuild_live_sessions(stab_db, dry_run=False)
+    assert r_merge["id_reuse_violations"] == []
+    sid_after_merge = {r["bvid"]: r["session_id"] for r in get_session_manifest(stab_db)}
+    assert sid_after_merge["BV1Rr421M7nT"] == "mm_20240820_14"
+    assert sid_after_merge["BV14M4m1y7AT"] == "mm_20240820_14"
+    assert sid_after_merge["BV17Z421K7n2"] == "mm_20240820_14_2"
+
+    # (d) 拆场：若后续某视频标题被改为不同主题导致拆场，主段保留原 ID、拆出段拿全新未使用 ID
+    with stab_db.session() as conn:
+        conn.execute(
+            "UPDATE videos SET title = '【直播回放】全新主题 2024年08月20日15点场' WHERE bvid = 'BV14M4m1y7AT'"
+        )
+    r_split = rebuild_live_sessions(stab_db, dry_run=False)
+    assert r_split["id_reuse_violations"] == []
+    sid_after_split = {r["bvid"]: r["session_id"] for r in get_session_manifest(stab_db)}
+    assert sid_after_split["BV1Rr421M7nT"] == "mm_20240820_14"
+    assert sid_after_split["BV17Z421K7n2"] == "mm_20240820_14_2"
+    assert sid_after_split["BV14M4m1y7AT"] == "mm_20240820_15"

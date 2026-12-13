@@ -504,16 +504,23 @@ def _compute_session_plan(
     rows: Sequence[Dict[str, Any]],
     *,
     existing_locked_ids: Optional[set[str]] = None,
+    existing_seg_to_sid: Optional[Dict[Tuple[str, int], str]] = None,
+    existing_all_sids: Optional[set[str]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """根据给定可见分 P 集合计算完整的场次聚类计划（纯内存只读计算）."""
+    """根据给定可见分 P 集合计算完整的场次聚类计划（纯内存只读计算，保留已有场次 ID 防抢占）."""
     blocks, intra_splits = _build_bv_blocks(rows)
     by_up: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for b in blocks:
         by_up[b["up_name"]].append(b)
 
-    all_sessions: List[Dict[str, Any]] = []
-    used_ids: set[str] = set(existing_locked_ids or set())
+    locked_ids = set(existing_locked_ids or set())
+    seg_to_old_sid = dict(existing_seg_to_sid or {})
+    old_sid_to_keys: Dict[str, set[Tuple[str, int]]] = defaultdict(set)
+    for k, old_sid in seg_to_old_sid.items():
+        old_sid_to_keys[old_sid].add(k)
 
+    # Pass 0: 先完成全部成员的聚类与段内排序，暂不分配 session_id
+    pending_sessions: List[Dict[str, Any]] = []
     for up_name, blist in sorted(by_up.items()):
         blist.sort(
             key=lambda x: (
@@ -569,53 +576,103 @@ def _compute_session_plan(
                     }
                 )
 
-        # 生成稳定 session_id 并排定段内 segment_order
         up_sessions.sort(key=lambda s: (s["start_dt"], s["blocks"][0]["bvid"], s["blocks"][0]["pages"][0]))
         for s in up_sessions:
             ordered_blocks = _sort_session_blocks(s["blocks"])
-            # 若第一个块带有精确开播时间且早于原 start_dt，同步校正
             first_timed = [b for b in ordered_blocks if b["prec"] != "date"]
             if first_timed:
                 earliest = min(first_timed, key=lambda b: (b["start_dt"], -_PREC_RANK[b["prec"]]))
                 s["start_dt"] = earliest["start_dt"]
                 s["prec"] = earliest["prec"]
-
-            sid = _generate_session_id(up_name, s["start_dt"], s["prec"], used_ids)
-            flat_parts: List[Dict[str, Any]] = []
-            seg_order = 1
+            part_keys: List[Tuple[str, int]] = []
+            part_durs: Dict[Tuple[str, int], int] = {}
             for blk in ordered_blocks:
                 for p in blk["parts"]:
-                    flat_parts.append(
-                        {
-                            "bvid": str(p["bvid"]),
-                            "page": int(p["page"]),
-                            "cid": p.get("cid"),
-                            "session_id": sid,
-                            "segment_order": seg_order,
-                            "source_type": blk["source_type"],
-                            "part_start_time": p["pdt"].strftime("%Y-%m-%d %H:%M:%S"),
-                            "match_reason": s["match_reason"] if len(ordered_blocks) > 1 else "single_bv",
-                            "duration_sec": int(p.get("duration_sec") or 0),
-                            "scene_type": str(p.get("scene_type") or "unknown"),
-                        }
-                    )
-                    seg_order += 1
-
-            all_sessions.append(
+                    pk = (str(p["bvid"]), int(p["page"]))
+                    part_keys.append(pk)
+                    part_durs[pk] = int(p.get("duration_sec") or 0)
+            pending_sessions.append(
                 {
-                    "session_id": sid,
                     "up_name": up_name,
-                    "live_date": s["start_dt"].strftime("%Y-%m-%d"),
-                    "live_start_time": s["start_dt"].strftime("%Y-%m-%d %H:%M:%S"),
-                    "time_precision": s["prec"],
-                    "session_title": _choose_session_title(ordered_blocks),
-                    "scene_type": _choose_session_scene_type(flat_parts),
-                    "bv_count": len({p["bvid"] for p in flat_parts}),
-                    "part_count": len(flat_parts),
-                    "sources": sorted({p["source_type"] for p in flat_parts}),
-                    "segments": flat_parts,
+                    "start_dt": s["start_dt"],
+                    "prec": s["prec"],
+                    "match_reason": s["match_reason"],
+                    "ordered_blocks": ordered_blocks,
+                    "part_keys": part_keys,
+                    "part_key_set": set(part_keys),
+                    "part_durs": part_durs,
                 }
             )
+
+    # Pass 1: 优先按 (bvid, page) 交集继承旧 session_id（同一场次保留原 ID，合场优先沿用非 _d 且主时长最大的旧 ID）
+    assigned_sids: Dict[int, str] = {}
+    claimed_old_sids: set[str] = set()
+    claims: List[Tuple[int, int, int, int, str, int]] = []
+    for idx, ps in enumerate(pending_sessions):
+        overlap_by_sid: Dict[str, List[Tuple[str, int]]] = defaultdict(list)
+        for pk in ps["part_keys"]:
+            old_sid = seg_to_old_sid.get(pk)
+            if old_sid and old_sid not in locked_ids:
+                overlap_by_sid[old_sid].append(pk)
+        for old_sid, ov_keys in overlap_by_sid.items():
+            is_exact = 1 if (ps["part_key_set"] == old_sid_to_keys.get(old_sid)) else 0
+            prefer_timed = 1 if (ps["prec"] != "date" and not old_sid.endswith("_d")) else 0
+            ov_dur = sum(ps["part_durs"].get(k, 0) for k in ov_keys)
+            ov_cnt = len(ov_keys)
+            claims.append((is_exact, prefer_timed, ov_dur, ov_cnt, old_sid, idx))
+
+    claims.sort(key=lambda t: (-t[0], -t[1], -t[2], -t[3], t[4], t[5]))
+    for _exact, _timed, _dur, _cnt, old_sid, idx in claims:
+        if idx in assigned_sids or old_sid in claimed_old_sids:
+            continue
+        assigned_sids[idx] = old_sid
+        claimed_old_sids.add(old_sid)
+
+    # Pass 2: 为新增/拆出的场次分配全新 ID；保留全部历史旧 ID 在 used_ids 中，严禁无交集的新场次复用/抢占旧 ID
+    used_ids: set[str] = set(locked_ids) | set(claimed_old_sids) | set(existing_all_sids or set()) | set(old_sid_to_keys.keys())
+
+    all_sessions: List[Dict[str, Any]] = []
+    for idx, ps in enumerate(pending_sessions):
+        sid = assigned_sids.get(idx)
+        if sid is None:
+            sid = _generate_session_id(ps["up_name"], ps["start_dt"], ps["prec"], used_ids)
+
+        ordered_blocks = ps["ordered_blocks"]
+        flat_parts: List[Dict[str, Any]] = []
+        seg_order = 1
+        for blk in ordered_blocks:
+            for p in blk["parts"]:
+                flat_parts.append(
+                    {
+                        "bvid": str(p["bvid"]),
+                        "page": int(p["page"]),
+                        "cid": p.get("cid"),
+                        "session_id": sid,
+                        "segment_order": seg_order,
+                        "source_type": blk["source_type"],
+                        "part_start_time": p["pdt"].strftime("%Y-%m-%d %H:%M:%S"),
+                        "match_reason": ps["match_reason"] if len(ordered_blocks) > 1 else "single_bv",
+                        "duration_sec": int(p.get("duration_sec") or 0),
+                        "scene_type": str(p.get("scene_type") or "unknown"),
+                    }
+                )
+                seg_order += 1
+
+        all_sessions.append(
+            {
+                "session_id": sid,
+                "up_name": ps["up_name"],
+                "live_date": ps["start_dt"].strftime("%Y-%m-%d"),
+                "live_start_time": ps["start_dt"].strftime("%Y-%m-%d %H:%M:%S"),
+                "time_precision": ps["prec"],
+                "session_title": _choose_session_title(ordered_blocks),
+                "scene_type": _choose_session_scene_type(flat_parts),
+                "bv_count": len({p["bvid"] for p in flat_parts}),
+                "part_count": len(flat_parts),
+                "sources": sorted({p["source_type"] for p in flat_parts}),
+                "segments": flat_parts,
+            }
+        )
 
     return all_sessions, intra_splits
 
@@ -626,7 +683,7 @@ def rebuild_live_sessions(
     dry_run: bool = False,
     force_locked: bool = False,
 ) -> Dict[str, Any]:
-    """全量试算或重建全局直播场次索引（默认保护 is_locked=1 人工锁定场次与分 P）."""
+    """全量试算或重建全局直播场次索引（默认保护 is_locked=1 人工锁定场次与分 P，且保留已有场次 ID 防抢占）."""
     db.init_db()
     with db.session() as conn:
         all_rows = [
@@ -643,6 +700,20 @@ def rebuild_live_sessions(
                 """
             ).fetchall()
         ]
+
+        # 读取现有全部映射作为 ID 稳定锚点（防止增补新分 P 时抢占已有场次 ID）
+        existing_all_sids: set[str] = {
+            str(r["session_id"])
+            for r in conn.execute("SELECT session_id FROM live_sessions").fetchall()
+        }
+        existing_seg_to_sid: Dict[Tuple[str, int], str] = {}
+        old_sid_to_keys: Dict[str, set[Tuple[str, int]]] = defaultdict(set)
+        for r in conn.execute("SELECT bvid, page, session_id FROM session_video_segments").fetchall():
+            pk = (str(r["bvid"]), int(r["page"]))
+            osid = str(r["session_id"])
+            existing_seg_to_sid[pk] = osid
+            old_sid_to_keys[osid].add(pk)
+            existing_all_sids.add(osid)
 
         locked_seg_keys: set[Tuple[str, int]] = set()
         locked_session_ids: set[str] = set()
@@ -666,8 +737,20 @@ def rebuild_live_sessions(
         r for r in all_rows if (str(r["bvid"]), int(r["page"])) not in locked_seg_keys
     ]
     plan, intra_splits = _compute_session_plan(
-        unlocked_rows, existing_locked_ids=locked_session_ids
+        unlocked_rows,
+        existing_locked_ids=locked_session_ids,
+        existing_seg_to_sid=existing_seg_to_sid,
+        existing_all_sids=existing_all_sids,
     )
+
+    # 自检：确认没有任何旧 ID 被无交集的新场次复用
+    id_reuse_violations: List[str] = []
+    for s in plan:
+        sid = s["session_id"]
+        if sid in old_sid_to_keys:
+            new_keys = {(seg["bvid"], int(seg["page"])) for seg in s["segments"]}
+            if not (old_sid_to_keys[sid] & new_keys):
+                id_reuse_violations.append(sid)
 
     merged_sessions = [s for s in plan if s["bv_count"] > 1]
     off_comm_merges = [s for s in merged_sessions if len(s["sources"]) > 1]
@@ -760,6 +843,7 @@ def rebuild_live_sessions(
         "total_visible_parts": len(all_rows),
         "locked_parts_preserved": len(locked_seg_keys),
         "sessions_built": len(plan),
+        "id_reuse_violations": id_reuse_violations,
         "segments_built": sum(s["part_count"] for s in plan),
         "cross_bv_merged_sessions": len(merged_sessions),
         "official_community_merges": len(off_comm_merges),
