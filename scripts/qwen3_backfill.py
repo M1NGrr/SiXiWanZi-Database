@@ -34,6 +34,12 @@ from qwen_asr import Qwen3ASRModel
 from sixiwanzi_corpus.bilibili_client import BilibiliClient
 from sixiwanzi_corpus.config import AppConfig, load_config
 from sixiwanzi_corpus.db import CorpusDB, SubtitleRow, VideoRecord
+from sixiwanzi_corpus.oss_bridge import (
+    extract_oss_segment_to_local_wav,
+    get_oss_cached_wav_path,
+    is_oss_bvid,
+    parse_oss_meta_from_video,
+)
 from sixiwanzi_corpus.qwen_segmenter import align_sentences_to_timestamps
 from sixiwanzi_corpus.song_filter import (
     AstSongDetector,
@@ -122,6 +128,44 @@ def _download_and_convert_wav(
         return out_wav
     finally:
         tmp_m4a.unlink(missing_ok=True)
+
+
+def _resolve_part_audio_wav(
+    bili: BilibiliClient, item: Dict[str, Any], tmp_wav: Path
+) -> Tuple[Path, bool]:
+    """解析并获取待转录分 P 的 16kHz WAV（返回 (wav_path, keep_after_load)）.
+
+    - OSS 自录分 P：优先复用本地共享缓存 WAV（供后续 CAM++ 声纹复用，转录完不删）；
+    - B 站分 P：按原链路下载 DASH 音频并转码到临时 WAV（读入内存后即删）。
+    """
+    b = str(item["bvid"])
+    p = int(item["page"])
+    oss_meta = parse_oss_meta_from_video(item.get("extra_meta"))
+    if is_oss_bvid(b) or oss_meta is not None:
+        cached = None
+        if oss_meta and oss_meta.get("local_wav_path"):
+            cand = Path(str(oss_meta["local_wav_path"]))
+            if cand.exists() and cand.stat().st_size >= 3200:
+                cached = cand
+        if cached is None:
+            std = get_oss_cached_wav_path(b, p)
+            if std.exists() and std.stat().st_size >= 3200:
+                cached = std
+            elif oss_meta and oss_meta.get("oss_key"):
+                cached = extract_oss_segment_to_local_wav(str(oss_meta["oss_key"]), std)
+        if cached is None:
+            raise RuntimeError(f"OSS 分 P 缺少本地缓存音频且无法回源: {b} P{p}")
+        return cached, True
+
+    cid = item.get("cid")
+    if not cid:
+        vinfo = bili.get_video_info(b)
+        pinfo = next((x for x in vinfo.pages if x.page == p), None)
+        if not pinfo:
+            raise RuntimeError(f"B 站未找到分 P {p}")
+        cid = pinfo.cid
+    _download_and_convert_wav(bili, b, int(cid), tmp_wav)
+    return tmp_wav, False
 
 
 def _load_wav_16k(path: Path) -> Tuple[np.ndarray, int]:
@@ -756,18 +800,12 @@ def run_backfill(
                 idx, item = pkt
                 b = str(item["bvid"])
                 p = int(item["page"])
-                cid = item.get("cid")
                 wav_path = WAV_TMP_DIR / f"{b}_p{p}_s{shard_index}_w{wid}.wav"
+                keep_wav = False
                 t_pre0 = time.perf_counter()
                 try:
-                    if not cid:
-                        vinfo = bili.get_video_info(b)
-                        pinfo = next((x for x in vinfo.pages if x.page == p), None)
-                        if not pinfo:
-                            raise RuntimeError(f"B 站未找到分 P {p}")
-                        cid = pinfo.cid
-                    _download_and_convert_wav(bili, b, int(cid), wav_path)
-                    arr, sr = _load_wav_16k(wav_path)
+                    resolved_wav, keep_wav = _resolve_part_audio_wav(bili, item, wav_path)
+                    arr, sr = _load_wav_16k(resolved_wav)
                     actual_dur = round(len(arr) / sr, 2)
                     chunks = build_vad_chunks(arr, sr, max_chunk_sec=25.0)
                     sorted_chunks = sorted(chunks, key=lambda c: len(c[2]))
@@ -794,7 +832,8 @@ def run_backfill(
                     if not stop_event.is_set():
                         ready_q.put({"kind": "error", "idx": idx, "item": item, "error": str(exc)})
                 finally:
-                    wav_path.unlink(missing_ok=True)
+                    if not keep_wav:
+                        wav_path.unlink(missing_ok=True)
         finally:
             bili.close()
             with workers_lock:

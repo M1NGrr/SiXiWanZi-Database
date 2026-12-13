@@ -326,11 +326,19 @@
           const upHtml = lv.up_name
             ? `<span class="stat-latest-up" style="--latest-ink:${t.ink};">[${esc(lv.up_name)}]</span>`
             : "";
-          const href = esc(lv.video_url || `https://www.bilibili.com/video/${lv.bvid}/`);
-          latestEl.innerHTML =
-            `<span class="stat-latest-label">最新录播：</span>` +
-            `<a href="${href}" target="_blank" rel="noopener noreferrer" title="${esc(fullTitle)}">` +
-            `${upHtml}${esc(cleanTitle)}${esc(partSuffix)}</a>`;
+          const isOssLv = String(lv.bvid || "").toUpperCase().startsWith("OSS_") || lv.is_external_playable === false;
+          const href = isOssLv ? "" : esc(lv.video_url || `https://www.bilibili.com/video/${lv.bvid}/`);
+          if (href) {
+            latestEl.innerHTML =
+              `<span class="stat-latest-label">最新录播：</span>` +
+              `<a href="${href}" target="_blank" rel="noopener noreferrer" title="${esc(fullTitle)}">` +
+              `${upHtml}${esc(cleanTitle)}${esc(partSuffix)}</a>`;
+          } else {
+            latestEl.innerHTML =
+              `<span class="stat-latest-label">最新录播：</span>` +
+              `<span class="stat-latest-archive" title="${esc(fullTitle)}（自录纯字幕归档，暂无 B 站跳转）">` +
+              `${upHtml}${esc(cleanTitle)}${esc(partSuffix)} · 自录归档</span>`;
+          }
         } else {
           latestEl.innerHTML = "";
         }
@@ -579,10 +587,25 @@
       $("hitList").innerHTML = data.items.map((it) => {
         const t = getTheme(it.up_name);
         const spkBadge = formatSpeakerBadge(it.speaker_label, it.speaker_name, it.speaker_sim, it.up_name, it.speaker_locked);
-        const groupBadge = it.scene_type === "group"
+        const groupBadge = (it.scene_type === "group" && it.up_name !== GROUP_TAG)
           ? `<span class="badge badge-group" title="经四成员高置信声纹识别为多人同场直播">团播</span>`
           : "";
+        const isPlayable = Boolean(it.jump_url) && it.is_external_playable !== false;
+        const archiveBadge = isPlayable
+          ? ""
+          : `<span class="badge badge-archive" title="来自云主机自录纯字幕归档，暂无 B 站原片跳转链接">自录纯字幕归档</span>`;
         const cardMod = it.speaker_label === "external" ? " is-external" : "";
+        const copyPayload = isPlayable
+          ? it.jump_url
+          : `[${it.pub_date} ${it.start_hms}] ${it.content}`;
+        const rightActionsHtml = isPlayable
+          ? `<button type="button" class="act-link copy-btn" data-copy="${esc(copyPayload)}">复制链接</button>
+             <a class="act-link" href="${esc(it.jump_url)}" target="_blank" rel="noopener noreferrer"
+               title="打开 B 站原视频，若播放器恢复历史进度可手动拖至 ${esc(it.start_hms)}">
+               B站原片 (${esc(it.start_hms)}) ↗
+             </a>`
+          : `<button type="button" class="act-link copy-btn" data-copy="${esc(copyPayload)}">复制台词</button>
+             <span class="act-link act-link-muted" title="该场为自录纯字幕归档，暂无 B 站外部链接">纯字幕归档 (${esc(it.start_hms)})</span>`;
         return `
           <article class="hit-card${cardMod}" style="--m-color:${t.color};--m-bg:${t.bg};--m-ink:${t.ink};">
             <div class="hit-meta">
@@ -591,6 +614,7 @@
                 ${esc(it.up_name)}
               </span>
               ${groupBadge}
+              ${archiveBadge}
               <span class="badge badge-time">${esc(it.start_hms)} ~ ${esc(it.end_hms)}</span>
               ${spkBadge}
               <span>${esc(it.pub_date)}</span>
@@ -604,13 +628,7 @@
                   data-id="${it.id}" data-bvid="${esc(it.bvid)}" data-page="${it.page}" data-start="${it.start_sec}">
                   前后上下文
                 </button>
-                <button type="button" class="act-link copy-btn" data-copy="${esc(it.jump_url)}">
-                  复制链接
-                </button>
-                <a class="act-link" href="${esc(it.jump_url)}" target="_blank" rel="noopener noreferrer"
-                  title="打开 B 站原视频，若播放器恢复历史进度可手动拖至 ${esc(it.start_hms)}">
-                  B站原片 (${esc(it.start_hms)}) ↗
-                </a>
+                ${rightActionsHtml}
               </div>
             </div>
             <div class="ctx-drawer hidden" id="ctx-${it.id}"></div>

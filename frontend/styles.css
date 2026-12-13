@@ -956,6 +956,13 @@ body {
   font-weight: 600;
 }
 
+.badge-archive {
+  background: #f3f4f6;
+  color: #525866;
+  border: 1px solid #d8dce3;
+  font-weight: 500;
+}
+
 .color-dot-group {
   background: conic-gradient(var(--c-mumu) 0 90deg, var(--c-youyi) 90deg 180deg, var(--c-tiandou) 180deg 270deg, var(--c-lian) 270deg 360deg);
 }
@@ -1070,6 +1077,15 @@ mark {
 
 .act-link:hover {
   background: var(--m-bg, var(--accent-bg));
+}
+
+.act-link-muted {
+  color: #7c8594;
+  cursor: default;
+}
+
+.act-link-muted:hover {
+  background: none;
 }
 
 .ctx-drawer {

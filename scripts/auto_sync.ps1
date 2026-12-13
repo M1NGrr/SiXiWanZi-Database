@@ -14,6 +14,7 @@
 param(
     [int]$Limit = 10,
     [string]$CacheDb = "",
+    [switch]$OfficialOnly,
     [switch]$NotifyTest,
     [switch]$DryRun,
     [switch]$NoNotify,
@@ -243,11 +244,12 @@ try {
     # 每次新同步启动时自动清理上次残留的暂停标记，实现「无需手动恢复，自动合并续跑」
     Clear-PauseSentinels
 
+    $stageMode = if ($OfficialOnly) { "official" } else { "multi" }
     Write-Log "============================================================"
-    Write-Log "开始两段式增量自动同步 (limit=$Limit, cache_db=$CacheDbPath)"
+    Write-Log "开始两段式增量自动同步 (mode=$stageMode, limit=$Limit, cache_db=$CacheDbPath)"
 
-    # ── 阶段 1：轻检查（零 GPU，仅把新分 P 登记到隔离缓存库） ──
-    $stageRun = Invoke-StagingCmd @("stage", "--limit", "$Limit")
+    # ── 阶段 1：轻检查（零 GPU，多源交叉校验官方>民间>OSS，将拍板新分 P 登记到隔离缓存库） ──
+    $stageRun = Invoke-StagingCmd @("stage", "--mode", $stageMode, "--limit", "$Limit")
     $stageStdOut = $stageRun.StdOut
     $stageExit = $stageRun.ExitCode
     $stageInfo = $null
@@ -267,8 +269,15 @@ try {
     }
 
     $songQueueNote = if ([int]$queue.pending_song_parts -gt 0) { ", 待歌词补洗=$($queue.pending_song_parts)" } else { "" }
-    Write-Log ("阶段 1 完成: 新登记待转录={0}, 短碎片={1}, 失败={2} | 缓存队列: 待转录={3} ({4}h), 待声纹={5}{6}, 待合入={7}" -f `
+    $multiNote = ""
+    if ($stageInfo -and $stageInfo.mode -eq "multi_source") {
+        $obsCnt = ($stageInfo.events_observing -as [int])
+        $waitCloudCnt = ($stageInfo.events_waiting_cloud_idle -as [int])
+        $multiNote = " | 多源观察池: 观察中=$obsCnt, 避让云端录制=$waitCloudCnt"
+    }
+    Write-Log ("阶段 1 完成: 新登记待转录={0}, 短碎片={1}, 失败={2}{3} | 缓存队列: 待转录={4} ({5}h), 待声纹={6}{7}, 待合入={8}" -f `
         ($stageInfo.parts_staged_pending -as [int]), ($stageInfo.parts_staged_short -as [int]), ($stageInfo.parts_failed -as [int]), `
+        $multiNote, `
         $queue.pending_asr_parts, $queue.pending_asr_hours, $queue.pending_sv_parts, $songQueueNote, ($queue.ready_to_commit_ok_parts + $queue.ready_to_commit_terminal_parts))
 
     if ($DryRun) {
@@ -467,6 +476,7 @@ try {
     $okParts = if ($commitInfo) { [int]$commitInfo.committed_ok_parts } else { 0 }
     $termParts = if ($commitInfo) { [int]$commitInfo.committed_terminal_parts } else { 0 }
     $okLines = if ($commitInfo) { [int]$commitInfo.committed_subtitles } else { 0 }
+    $heldNew = if ($commitInfo) { [int]$commitInfo.overlap_held_parts } else { 0 }
     $remAsr = if ($afterQueue) { [int]$afterQueue.pending_asr_parts } else { 0 }
     $remSv = if ($afterQueue) { [int]$afterQueue.pending_sv_parts } else { 0 }
     $remSong = if ($afterQueue) { [int]$afterQueue.pending_song_parts } else { 0 }
@@ -477,6 +487,9 @@ try {
     } elseif ($cloudRes.status -eq "up_to_date") {
         $cloudSuffix = "，云端已与本地一致"
     }
+    $overlapSuffix = if ($heldNew -gt 0) {
+        "；另有 $heldNew 个与主库重叠的分 P 已暂扣缓存库（请运行 run.py sync-events 查看并用 run.py resolve-overlap 裁决）"
+    } else { "" }
 
     $failReasons = @()
     if ($stageExit -ne 0) { $failReasons += "回放列表检查异常" }
@@ -490,14 +503,16 @@ try {
 
     if ($failReasons.Count -gt 0) {
         $reasonStr = ($failReasons -join "；")
-        $body = "$reasonStr。已完成分 P 已入库（+$okParts 分 P / +$okLines 条$cloudSuffix），未完成项安全留在缓存库。日志: data\tmp_asr\auto_sync.log"
+        $body = "$reasonStr。已完成分 P 已入库（+$okParts 分 P / +$okLines 条$cloudSuffix$overlapSuffix），未完成项安全留在缓存库。日志: data\tmp_asr\auto_sync.log"
         Write-Log "[FAIL] $body"
         Send-ToastNotification "四禧丸子语料库 · 自动同步异常（GPU 已释放）" $body
         exit 1
     }
 
     $doneMsg = if ($okParts -gt 0) {
-        "本次原子合入主库 +$okParts 个分 P（+$okLines 条字幕）$cloudSuffix，耗时 $elapsedMin 分钟，GPU 已释放。"
+        "本次原子合入主库 +$okParts 个分 P（+$okLines 条字幕）$cloudSuffix$overlapSuffix，耗时 $elapsedMin 分钟，GPU 已释放。"
+    } elseif ($heldNew -gt 0) {
+        "本轮转录完成，但有 $heldNew 个分 P 与主库重叠已暂扣缓存库（请运行 run.py sync-events 查看并用 run.py resolve-overlap 裁决），耗时 $elapsedMin 分钟，GPU 已释放。"
     } elseif ($termParts -gt 0) {
         "本次同步 $termParts 个无语音/短碎片元信息$cloudSuffix，耗时 $elapsedMin 分钟，GPU 已释放。"
     } elseif ($cloudRes.status -eq "synced") {
@@ -506,8 +521,9 @@ try {
         "同步检查完成$cloudSuffix，耗时 $elapsedMin 分钟。"
     }
     Write-Log "[OK] $doneMsg"
-    if ($gpuUsed -or $okParts -gt 0 -or $cloudRes.status -eq "synced") {
-        Send-ToastNotification "四禧丸子语料库 · 同步完成（GPU 已释放）" $doneMsg
+    if ($gpuUsed -or $okParts -gt 0 -or $heldNew -gt 0 -or $cloudRes.status -eq "synced") {
+        $toastTitle = if ($heldNew -gt 0) { "四禧丸子语料库 · 发现重叠待裁决（GPU 已释放）" } else { "四禧丸子语料库 · 同步完成（GPU 已释放）" }
+        Send-ToastNotification $toastTitle $doneMsg
     }
     exit 0
 } finally {

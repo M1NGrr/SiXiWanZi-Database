@@ -442,8 +442,9 @@ class BilibiliClient:
         since_date: Optional[str] = None,
         until_date: Optional[str] = None,
         page_size: int = 30,
+        sort_reverse: bool = False,
     ) -> List[SpaceVideoBrief]:
-        """从 UP 主的合集 (season) 分页拉取视频."""
+        """从 UP 主的合集 (season) 分页拉取视频（sort_reverse=True 为最新在前）."""
         results: List[SpaceVideoBrief] = []
         pn = 1
         ps = min(100, max(1, page_size))
@@ -454,7 +455,7 @@ class BilibiliClient:
                 params={
                     "mid": mid,
                     "season_id": season_id,
-                    "sort_reverse": "false",
+                    "sort_reverse": "true" if sort_reverse else "false",
                     "page_num": pn,
                     "page_size": ps,
                 },

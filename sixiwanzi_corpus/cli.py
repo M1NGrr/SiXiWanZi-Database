@@ -16,7 +16,13 @@ from backend.app import create_app
 from .bilibili_client import BilibiliClient
 from .config import load_config, save_cookie_to_env
 from .db import CorpusDB
+from .incremental_staging import (
+    DEFAULT_CACHE_DB_PATH,
+    parse_trim_ranges_str,
+    resolve_cache_overlap_hold,
+)
 from .ingest import ingest_bvids, ingest_from_up, ingest_local_file, seed_demo_data
+from .multi_source import list_multi_source_events
 from .manual_backfill import (
     backfill_manual_video,
     extract_bvid,
@@ -550,6 +556,42 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_sync_events(args: argparse.Namespace) -> int:
+    cache_path = Path(args.cache_db) if args.cache_db else DEFAULT_CACHE_DB_PATH
+    cache_db = CorpusDB(cache_path)
+    res = list_multi_source_events(
+        cache_db,
+        include_committed=bool(args.all),
+        limit=int(args.limit),
+    )
+    _print_json(res)
+    return 0
+
+
+def cmd_resolve_overlap(args: argparse.Namespace) -> int:
+    cfg = load_config(db_path=args.db)
+    main_db = CorpusDB(cfg.db_path)
+    cache_path = Path(args.cache_db) if args.cache_db else DEFAULT_CACHE_DB_PATH
+    cache_db = CorpusDB(cache_path)
+    pages = None
+    if args.pages:
+        pages = [int(x.strip()) for x in str(args.pages).split(",") if x.strip()]
+    trim_ranges = parse_trim_ranges_str(args.trim_range) if args.trim_range else None
+    res = resolve_cache_overlap_hold(
+        main_db,
+        cache_db,
+        bvid=extract_bvid(args.bvid) if args.bvid.startswith("http") else args.bvid.strip(),
+        action=args.action,
+        pages=pages,
+        hide_bvid=args.hide_bvid,
+        trim_ranges=trim_ranges,
+        optimize_main=not args.no_optimize,
+        progress_cb=lambda m: print(m, file=sys.stderr, flush=True),
+    )
+    _print_json(res)
+    return 0 if res.get("status") not in ("not_found", "error") else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sixiwanzi-corpus",
@@ -750,6 +792,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_asess.add_argument("--unlock", action="store_true", help="不加人工锁（默认加锁防重建覆盖）")
     p_asess.add_argument("--note", default="", help="可选备注")
     p_asess.set_defaults(func=cmd_assign_session)
+
+    p_sev = sub.add_parser(
+        "sync-events",
+        help="查看多源增量同步观察池（官方/民间/OSS 候选完整度、冷静期状态、OSS .hold 与重叠暂扣项）",
+    )
+    p_sev.add_argument("--cache-db", default=None, help="隔离缓存库路径（默认 data/incremental_cache.db）")
+    p_sev.add_argument("--all", action="store_true", help="包含已结案（committed/skipped/resolved）记录")
+    p_sev.add_argument("--limit", type=int, default=50, help="最多显示条数（默认 50）")
+    p_sev.set_defaults(func=cmd_sync_events)
+
+    p_rov = sub.add_parser(
+        "resolve-overlap",
+        help="裁决被分 P 级 FTS5 重叠门禁暂扣在隔离缓存库的分 P（discard=丢弃 / commit=保留两版 / replace=替换旧BV / trim-merge=切掉重叠字幕并合入同场）",
+    )
+    p_rov.add_argument("bvid", help="被暂扣的 BV 号或 OSS_* 合成 ID")
+    p_rov.add_argument("action", choices=("discard", "commit", "replace", "trim-merge"), help="裁决动作")
+    p_rov.add_argument("--pages", default=None, help="可选：仅裁决指定分 P（逗号分隔，如 3,4）")
+    p_rov.add_argument("--hide-bvid", default=None, help="replace 时可选：显式指定要软隐藏的旧主库 BV（默认隐藏查重命中的主库 BV）")
+    p_rov.add_argument("--trim-range", default=None, help="trim-merge 时可选：手工覆盖裁剪区间（秒或 HH:MM:SS，如 0-3604 或 00:00:00-01:00:04）")
+    p_rov.add_argument("--cache-db", default=None, help="隔离缓存库路径（默认 data/incremental_cache.db）")
+    p_rov.add_argument("--no-optimize", action="store_true", help="合入后跳过主库 FTS5 优化")
+    p_rov.set_defaults(func=cmd_resolve_overlap)
 
     p_manifest = sub.add_parser("sync-manifest", help="导出当前数据库分 P 清单（用于增量同步比对）")
     p_manifest.add_argument("--out", default=None, help="写入指定文件路径（不填则直接输出到 stdout）")

@@ -45,12 +45,35 @@
       "aliases": ["梨安", "梨安不迷路", "肥梨", "灶神", "大梨老师"]
     }
   ],
-  "extra_replay_sources": [
+  "community_replay_sources": [
     {
-      "note": "如果后续需要从官方号、团号或录播组账号抓回放，可在此添加 UID 与 series_id/season_id",
-      "enabled": false,
-      "uid": 0,
-      "label": "四禧丸子官方/录播组预留"
+      "enabled": true,
+      "uid": 3691006457285517,
+      "label": "小海獭kiku",
+      "kind": "season",
+      "season_id": 8601442,
+      "sort_reverse": true,
+      "priority": 20,
+      "prefer_clean": true,
+      "limit": 20
+    },
+    {
+      "enabled": true,
+      "uid": 1497560529,
+      "label": "丸子弹幕版录播机",
+      "kind": "upload",
+      "priority": 25,
+      "prefer_clean": false,
+      "limit": 20
     }
-  ]
+  ],
+  "multi_source_sync": {
+    "enabled": true,
+    "watermark_date": "2026-12-13",
+    "completeness_ratio": 0.93,
+    "completeness_diff_sec": 600,
+    "community_wait_hours": 48,
+    "oss_decision_hour_bjt": 21,
+    "group_up_name": "团播"
+  }
 }

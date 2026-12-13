@@ -33,6 +33,31 @@ class MemberConfig:
     aliases: tuple[str, ...] = field(default_factory=tuple)
 
 
+@dataclass(frozen=True)
+class CommunitySourceConfig:
+    uid: int
+    label: str
+    kind: str = "upload"  # season | series | upload
+    season_id: Optional[int] = None
+    series_id: Optional[int] = None
+    sort_reverse: bool = True
+    priority: int = 20
+    prefer_clean: bool = False
+    limit: int = 20
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
+class MultiSourceSyncConfig:
+    enabled: bool = True
+    watermark_date: str = "2026-12-13"
+    completeness_ratio: float = 0.93
+    completeness_diff_sec: int = 600
+    community_wait_hours: int = 48
+    oss_decision_hour_bjt: int = 21
+    group_up_name: str = "团播"
+
+
 @dataclass
 class AppConfig:
     db_path: Path
@@ -45,6 +70,8 @@ class AppConfig:
     members: List[MemberConfig]
     members_by_name: Dict[str, MemberConfig]
     members_by_uid: Dict[int, MemberConfig]
+    community_sources: List[CommunitySourceConfig] = field(default_factory=list)
+    multi_source: MultiSourceSyncConfig = field(default_factory=MultiSourceSyncConfig)
 
     def resolve_up_name(self, uid: Optional[int] = None, raw_name: str = "") -> str:
         """将 B 站 UID 或原始昵称归一化为标准简称（如 沐霂是MUMU呀 -> 沐霂）."""
@@ -150,6 +177,56 @@ def load_members(config_path: Path = DEFAULT_CONFIG_PATH) -> List[MemberConfig]:
     return members
 
 
+def load_community_sources(config_path: Path = DEFAULT_CONFIG_PATH) -> List[CommunitySourceConfig]:
+    with config_path.open("r", encoding="utf-8") as f:
+        data = json.load(f)
+    out: List[CommunitySourceConfig] = []
+    for item in data.get("community_replay_sources", []) or []:
+        if not item or not item.get("enabled", True):
+            continue
+        uid = int(item.get("uid") or 0)
+        if uid <= 0:
+            continue
+        out.append(
+            CommunitySourceConfig(
+                uid=uid,
+                label=str(item.get("label") or f"UP_{uid}"),
+                kind=str(item.get("kind") or "upload").strip().lower(),
+                season_id=(
+                    int(item["season_id"])
+                    if item.get("season_id") is not None
+                    else None
+                ),
+                series_id=(
+                    int(item["series_id"])
+                    if item.get("series_id") is not None
+                    else None
+                ),
+                sort_reverse=bool(item.get("sort_reverse", True)),
+                priority=int(item.get("priority", 20)),
+                prefer_clean=bool(item.get("prefer_clean", False)),
+                limit=int(item.get("limit", 20)),
+                enabled=bool(item.get("enabled", True)),
+            )
+        )
+    return out
+
+
+def load_multi_source_config(config_path: Path = DEFAULT_CONFIG_PATH) -> MultiSourceSyncConfig:
+    with config_path.open("r", encoding="utf-8") as f:
+        data = json.load(f)
+    raw = data.get("multi_source_sync") or {}
+    return MultiSourceSyncConfig(
+        enabled=bool(raw.get("enabled", True)),
+        watermark_date=str(raw.get("watermark_date") or "2026-12-13").strip(),
+        completeness_ratio=float(raw.get("completeness_ratio", 0.93)),
+        completeness_diff_sec=int(raw.get("completeness_diff_sec", 600)),
+        community_wait_hours=int(raw.get("community_wait_hours", 48)),
+        oss_decision_hour_bjt=int(raw.get("oss_decision_hour_bjt", 21)),
+        group_up_name=str(raw.get("group_up_name") or "团播").strip(),
+    )
+
+
 def load_config(
     db_path: Optional[str | Path] = None,
     cookie: Optional[str] = None,
@@ -168,6 +245,8 @@ def load_config(
         resolved_db = DEFAULT_DB_PATH
 
     members = load_members(config_path)
+    community_sources = load_community_sources(config_path)
+    multi_source = load_multi_source_config(config_path)
     return AppConfig(
         db_path=resolved_db,
         bilibili_cookie=cookie if cookie is not None else _build_cookie_from_env(),
@@ -179,4 +258,6 @@ def load_config(
         members=members,
         members_by_name={m.up_name: m for m in members},
         members_by_uid={m.uid: m for m in members},
+        community_sources=community_sources,
+        multi_source=multi_source,
     )

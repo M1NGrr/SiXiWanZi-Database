@@ -1,7 +1,7 @@
 # 本地增量、转录与纠错运维速查表（OPS Cheatsheet）
 
 > **维护约定（自动同步更新）**：凡在本仓库新增、修改或删除任何本地运维脚本、增量同步逻辑、转录/声纹/纠错脚本、CLI 子命令或定时任务参数时，**必须同步更新本文件**，确保文档与当前主线代码保持一致。  
-> **最后核对基线**：`main` @ `2026-12-13`（已启用云主机自动差量热同步、**全局直播场次映射索引** `live_sessions / session_video_segments / v_session_manifest`、单视频补录分 P 级两层查重与仅入库无重复分 P 裁决、AST 歌曲区间持久化与 CAM++ 歌曲声纹回填、L1/L2/L2.5 歌单挖掘工具链，以及基于高置信声纹的单播/团播自动分类与严格并列 5 标签检索）  
+> **最后核对基线**：`main` @ `2026-12-13`（已启用**多源增量同步框架** `官方回放 > 两位民间 UP > 云主机 OSS 自录` 与三方完整度交叉校验 / 冷静期拍板 / `.hold` 保护 / 云端内网流式抽音频、云主机自动差量热同步、**全局直播场次映射索引** `live_sessions / session_video_segments / v_session_manifest`、单视频补录分 P 级两层查重与仅入库无重复分 P 裁决、AST 歌曲区间持久化与 CAM++ 歌曲声纹回填、L1/L2/L2.5 歌单挖掘工具链，以及基于高置信声纹的单播/团播自动分类与严格并列 5 标签检索）  
 > **运行环境前提**：
 > - 所有命令默认在项目根目录 `C:\Users\M1NG\.t3\projects\project` 的 **Windows PowerShell 5.1** 中执行（命令串联用 `;`，**不使用 `&&` / `||`**）。
 > - **双虚拟环境严格隔离**：
@@ -15,9 +15,10 @@
 | 分类 | 模块 / 脚本位置 | 核心作用 | 使用环境 | 是否写主库 | 是否占 GPU |
 | :--- | :--- | :--- | :---: | :---: | :---: |
 | **定时增量** | `scripts/manage_auto_sync_task.ps1` | 管理 Windows 定时任务 `SiXiWanZi-AutoSync`（安装 / 改时间 / 查状态含云同步配置 / 立即触发 / 暂停 / 卸载） | PowerShell | 否 | 否 |
-| **定时增量** | `scripts/auto_sync.ps1` | 四阶段定时自动同步主脚本（单实例锁 + 隔离缓存库 + 桌面提醒 + 自动清理暂停标记 + 阶段 4 云端差量热同步） | 自动切换双环境 | 仅完工分 P 原子合入 | 有新任务时占 GPU |
+| **定时增量** | `scripts/auto_sync.ps1` | 四阶段定时自动同步主脚本（单实例锁 + 多源增量交叉校验与冷静期裁决 + 隔离缓存库 + 桌面提醒 + 自动清理暂停标记 + 阶段 4 云端差量热同步；支持 `-OfficialOnly` 退回纯官方模式） | 自动切换双环境 | 仅完工分 P 原子合入 | 有新任务时占 GPU |
 | **定时增量** | `scripts/pause_auto_sync.ps1` | 一键临时暂停自动同步（同时写入 `PAUSE_AUTO_SYNC` / `PAUSE_QWEN3` / `PAUSE_SV` / `PAUSE_SONG`，当前分 P 落库即退） | PowerShell | 否 | 释放 GPU |
-| **缓存库** | `sixiwanzi_corpus/incremental_staging.py` | 隔离缓存库引擎（`stage` 发现登记 / `status` 查队列 / `commit` 严格门禁原子合入主库） | `.venv` | 仅 `commit` 原子写入 | 否 |
+| **多源裁决与 OSS 桥** | `sixiwanzi_corpus/multi_source.py` + `sixiwanzi_corpus/oss_bridge.py` | 多源增量检测（官方 4 人 + `@小海獭kiku` + `@丸子弹幕版录播机` + 云主机自录 OSS）、三方完整度交叉验证、冷静期观察池（缓存库 `ms_events`/`ms_candidates`）、OSS `.hold` 加解锁与云主机内网零占盘流式抽音频 | `.venv` | 否（仅写缓存库） | 否 |
+| **缓存库** | `sixiwanzi_corpus/incremental_staging.py` | 隔离缓存库引擎（`stage [--mode multi|official]` 多源/官方发现登记 / `events` 查观察池 / `status` 查队列 / `commit` 严格门禁原子合入主库并清理 OSS 本地共享 WAV） | `.venv` | 仅 `commit` 原子写入 | 否 |
 | **主动补录** | `sixiwanzi_corpus/manual_backfill.py`（`run.py backfill-video`） | 主动补录单个视频（支持民间录播、**分 P 级两层查重** + 独立暂存库 `data/manual_backfill_staging.db` 隔离转录、仅入库无重复分 P 裁决、声纹、纠错与原子合入） | `.venv`（内调 Qwen） | 通过查重后原子合入 | 是（除非 `--register-only` / `--precheck-only`） |
 | **转录流水线** | `scripts/run_qwen3_correction.ps1` | 主库手动一键转录与收口流水线（Qwen3-ASR → 5-Prototype 声纹 → v1.3 纠错 → FTS5 优化） | 自动切换双环境 | 是 | 是 |
 | **转录引擎** | `scripts/qwen3_backfill.py` + `sixiwanzi_corpus/qwen_segmenter.py` + `sixiwanzi_corpus/song_filter.py` | Qwen3-ASR-1.7B + 向量化 VAD + AST 纯音乐/歌曲段预过滤 + ForcedAligner-0.6B GPU 转录引擎 | `.venv-qwen-asr` | 是 | 是 |
@@ -39,9 +40,14 @@
 默认已注册 Windows 计划任务 **`SiXiWanZi-AutoSync`**：每晚 **`21:00`（UTC+8）** 隐藏黑框触发，若关机错过则下次开机登录后自动补跑（`StartWhenAvailable = True`）。
 
 ### 执行内容说明
-1. **阶段 1（零 GPU）**：对比主库 `data\sixiwanzi_subtitles.db`（只读）与缓存库 `data\incremental_cache.db`，扫描 4 位成员最新回放列表（自动发现新场次及同 BV 追加的新分 P），仅将缺失分 P 写入缓存库。若无新任务且缓存库无积压，顺手执行秒级零 GPU 云端差量检查（自动补同步当天 `/admin` 人工校对或手动补录）；若云端也已一致则**静默退出（不占 GPU、不弹通知）**。
+1. **阶段 1（零 GPU · 多源交叉校验）**：对比主库 `data\sixiwanzi_subtitles.db`（只读）与缓存库 `data\incremental_cache.db`，默认以 `--mode multi` 同时探测 **官方 4 位成员回放列表 > 两位民间 UP（`@小海獭kiku` 无弹幕合集、`@丸子弹幕版录播机`）> 云主机自录 OSS（`report.json` + `staging/live/`）**，并在缓存库 `ms_events`/`ms_candidates` 中做三方完整度交叉校验：
+   - 官方已上架且相对基准完整（`>=93%` 或差值 `<=10 分钟`）：**当晚零延迟直通入队**（但若尚无 OSS `report.json` 且云主机仍在录制或上传该主播当日任务，自动暂缓一轮避免残缺官方抢跑；同时保留官方同 BV 追加分 P 自动发现）；
+   - 官方暂缺或残缺：进入冷静期观察，至 **OSS 到期日（`completed_at + 3 天`）21:00**（无 OSS 场次满 48h）再做最终拍板，按 `官方 > 完整民间无弹幕 > 完整民间弹幕 > OSS` 择优入队（无具体成员归属的民间 `【四禧丸子】` 团播自动归属 `up_name='团播', scene_type='group'`）；
+   - 仅当到期仍无完整 B 站源、需启用 OSS 兜底时：先严格核验 `report.json` 全部录制分段均在 OSS 且字节数一致（杜绝拉取半成品），写入 `staging/live/<主播名>/<日期>/.hold` 防 `23:59` 清理，严格遵守云主机「录制优先」（直播中自动保留 `.hold` 避让），空闲后经云主机免费内网流式抽 16kHz 轻量化音频回本机 `data\tmp_asr\oss_audio\` 缓存并立即释放 `.hold`，以合成 ID `OSS_<YYYYMMDD>_<成员代码>_<序号>` 走完整转录声纹链路（前端自动展示「自录纯字幕归档」无跳转链接）。
+   - 若无新任务且缓存库无积压，顺手执行秒级零 GPU 云端差量检查（自动补同步当天 `/admin` 人工校对或手动补录）；若云端也已一致则**静默退出（不占 GPU、不弹通知）**。
+   - 如需临时退回纯官方模式，可给 `auto_sync.ps1` 加 `-OfficialOnly`。
 2. **阶段 2（占 GPU）**：弹出「正在占用 GPU」桌面通知，在缓存库内依次执行 `Qwen3-ASR-1.7B` 转录（内置 AST 歌曲/纯音乐前置过滤）→ `5-Prototype CAM++` 声纹打分 →（仅在异常漏网 `pending_song_parts > 0` 时条件触发 `clean_corpus_songs.py` 补洗，正常零耗时跳过）→ `v1.3` 专有名词纠错。
-3. **阶段 3（原子合入）**：仅将彻底完工（`ok + asr-qwen3-1.7b + line_count>0 + voiceprint_status='done' + song_filter_status='done'`，以及无语音终态）的分 P 原子合入主库并做 `optimize-db`，同时清理缓存库已合入项；未完成/失败项保留在缓存库不污染主库。
+3. **阶段 3（原子合入 + 分 P 级 FTS5 重叠门禁）**：仅将彻底完工（`ok + asr-qwen3-1.7b + line_count>0 + voiceprint_status='done' + song_filter_status='done'`，以及无语音终态）的分 P 原子合入主库并做 `optimize-db`，同时清理缓存库已合入项与 OSS 本地缓存 WAV；若主库同成员 `±2` 天内已存在其他可见 BV，合入前自动逐 P 执行 FTS5 文本重合比对，**干净分 P 正常合入，高度重叠（`duplicate_hold`）或局部重叠（`partial_overlap_hold`）分 P 暂扣缓存库并自动计算建议裁剪区间与边界预览**，发桌面通知待运行 `run.py resolve-overlap` 一键裁决（`discard` 丢弃 / `commit` 保留两版 / `replace` 替换并软隐藏旧 BV / **`trim-merge` 裁掉重叠段字幕保留原时间戳并自动合并入同场 `live_session`**）。未完成/失败项保留在缓存库不污染主库。
 4. **阶段 4（云端差量热同步，零停服）**：当本地存在 `.cloud_sync.env` 且配置了 `CLOUD_HOST`（且未传 `-SkipCloudSync`）时，自动非交互调用 `scripts\sync_to_cloud.ps1 -SyncOnly -NonInteractive`，通过 SSH 免密将本地主库新增或改动的分 P 打包热写入云端只读库（不中断公网访问）。完成后合并汇总结果弹出桌面通知。
 
 ### 常用命令（启动 / 状态 / 暂停 / 维护）
@@ -53,8 +59,9 @@ powershell -ExecutionPolicy Bypass -File scripts\manage_auto_sync_task.ps1 -Acti
 # 【立即启动·后台】通过 Windows 计划任务立刻后台跑一次（隐藏黑框 + 桌面通知）
 powershell -ExecutionPolicy Bypass -File scripts\manage_auto_sync_task.ps1 -Action run
 
-# 【立即启动·前台】直接在当前终端执行并实时看输出（支持自定义检查场数 -Limit；可加 -SkipCloudSync 仅同步本地）
+# 【立即启动·前台】直接在当前终端执行并实时看输出（默认多源交叉校验模式；可加 -OfficialOnly 仅查官方 / -SkipCloudSync 仅同步本地）
 powershell -ExecutionPolicy Bypass -File scripts\auto_sync.ps1 -Limit 10
+powershell -ExecutionPolicy Bypass -File scripts\auto_sync.ps1 -Limit 10 -OfficialOnly
 powershell -ExecutionPolicy Bypass -File scripts\auto_sync.ps1 -Limit 10 -SkipCloudSync
 
 # 【仅干跑检查】只执行阶段 1 扫描并登记到缓存库，不占 GPU、不合入主库、不同步云端
@@ -99,11 +106,25 @@ Stop-Process -Id <PID> -Force
 # 查看缓存库队列统计（待转录 / 待声纹 / 待合入数量）
 .\.venv\Scripts\python.exe -m sixiwanzi_corpus.incremental_staging status
 
-# 仅执行阶段 1：扫描 B 站最新回放并将主库缺失的新分 P 登记到缓存库（主库零写入）
-.\.venv\Scripts\python.exe -m sixiwanzi_corpus.incremental_staging stage --limit 10
+# 查看多源增量观察池（冷静期事件、三方候选时长、裁决原因与 OSS .hold 状态；加 --all 含已结案）
+.\.venv\Scripts\python.exe run.py sync-events
+.\.venv\Scripts\python.exe run.py sync-events --all
 
-# 仅执行阶段 3：将缓存库中已彻底完工的分 P 原子合入主库并清理缓存库
+# 仅执行阶段 1：默认多源扫描（官方>民间>OSS，主库零写入）；可加 --mode official / --no-community / --no-oss
+.\.venv\Scripts\python.exe -m sixiwanzi_corpus.incremental_staging stage --mode multi --limit 10
+.\.venv\Scripts\python.exe -m sixiwanzi_corpus.incremental_staging stage --mode official --limit 10
+
+# 仅执行阶段 3：将缓存库中已彻底完工的分 P 原子合入主库并清理缓存库与 OSS 本地临时 WAV
 .\.venv\Scripts\python.exe -m sixiwanzi_corpus.incremental_staging commit
+
+# 裁决被分 P 级 FTS5 重叠门禁暂扣在缓存库的分 P：
+#   trim-merge : 裁掉重叠段字幕（保留独有字幕原时间戳、记录 trimmed_overlap_intervals），合入主库并自动并入同场 live_session
+#   discard    : 丢弃重复分 P | replace : 合入新版并软隐藏旧主库 BV | commit : 保留两版
+.\.venv\Scripts\python.exe run.py resolve-overlap <BV或OSS_ID> trim-merge --pages 1
+.\.venv\Scripts\python.exe run.py resolve-overlap <BV或OSS_ID> trim-merge --pages 1 --trim-range 00:00:00-01:00:04
+.\.venv\Scripts\python.exe run.py resolve-overlap <BV或OSS_ID> discard --pages 3,4
+.\.venv\Scripts\python.exe run.py resolve-overlap <BV或OSS_ID> replace
+.\.venv\Scripts\python.exe run.py resolve-overlap <BV或OSS_ID> commit
 ```
 
 ---
@@ -478,7 +499,9 @@ nvidia-smi
 | 你想执行的操作 | 对应脚本 / 命令 |
 | :--- | :--- |
 | **查定时同步状态、云同步配置与缓存库积压** | `scripts\manage_auto_sync_task.ps1 -Action status` |
-| **立刻后台/前台追新同步一次（含自动上云）** | 后台：`manage_auto_sync_task.ps1 -Action run` / 前台：`scripts\auto_sync.ps1 -Limit 10`（加 `-SkipCloudSync` 跳过上云） |
+| **查多源增量观察池、候选完整度、OSS `.hold` 与重叠暂扣项** | `.\.venv\Scripts\python.exe run.py sync-events`（加 `--all` 含已结案） |
+| **裁决缓存库重叠暂扣分 P（切重叠并同场 / 丢弃 / 替换 / 保留）** | `.\.venv\Scripts\python.exe run.py resolve-overlap <BV或OSS_ID> <trim-merge\|discard\|replace\|commit> [--pages 1] [--trim-range 0-3604]` |
+| **立刻后台/前台追新同步一次（多源模式，含自动上云）** | 后台：`manage_auto_sync_task.ps1 -Action run` / 前台：`scripts\auto_sync.ps1 -Limit 10`（加 `-OfficialOnly` 仅官方 / `-SkipCloudSync` 跳过上云） |
 | **暂停当前自动同步并释放显卡** | `scripts\pause_auto_sync.ps1`（优雅落库即退，无需手动恢复） |
 | **紧急强杀全部本地转录/声纹进程** | `Stop-ScheduledTask "SiXiWanZi-AutoSync"` + 查 PID `Stop-Process -Id <PID> -Force`（见第二节） |
 | **补录单个民间录播 / 非列表视频（带两层查重 + 隔离暂存）** | `.\.venv\Scripts\python.exe run.py backfill-video <BV或链接> --up <成员> --note "..."`（仅零 GPU 预检加 `--precheck-only`） |

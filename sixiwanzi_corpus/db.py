@@ -559,10 +559,15 @@ class CorpusDB:
         if latest_video_row:
             lv_bvid = str(latest_video_row["bvid"] or "")
             lv_page = int(latest_video_row["page"] or 1)
+            is_oss_lv = lv_bvid.upper().startswith("OSS_")
             lv_url = (
-                f"https://www.bilibili.com/video/{lv_bvid}/?p={lv_page}"
-                if lv_page > 1
-                else f"https://www.bilibili.com/video/{lv_bvid}/"
+                ""
+                if is_oss_lv
+                else (
+                    f"https://www.bilibili.com/video/{lv_bvid}/?p={lv_page}"
+                    if lv_page > 1
+                    else f"https://www.bilibili.com/video/{lv_bvid}/"
+                )
             )
             latest_video = {
                 "bvid": lv_bvid,
@@ -571,6 +576,7 @@ class CorpusDB:
                 "title": str(latest_video_row["title"] or ""),
                 "pub_date": str(latest_video_row["pub_date"] or ""),
                 "video_url": lv_url,
+                "is_external_playable": not is_oss_lv,
             }
 
         db_size_bytes = self.db_path.stat().st_size if self.db_path.exists() else 0

@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from .db import CorpusDB
 from .normalizer import build_fuzzy_fts_query
+from .oss_bridge import is_oss_bvid
 
 
 @dataclass
@@ -28,20 +29,24 @@ class SearchQuery:
 
 
 def build_bilibili_video_url(bvid: str, page: int = 1) -> str:
-    """生成规范的 B 站视频播放页链接（带尾部斜杠避免 301 重定向）."""
+    """生成规范的 B 站视频播放页链接（OSS 自录归档无外部链接，返回空串）."""
+    if is_oss_bvid(bvid):
+        return ""
     if page and int(page) > 1:
         return f"https://www.bilibili.com/video/{bvid}/?p={int(page)}"
     return f"https://www.bilibili.com/video/{bvid}/"
 
 
 def build_bilibili_jump_url(bvid: str, page: int, start_sec: float) -> str:
-    """生成带时间戳的 B 站空降链接.
+    """生成带时间戳的 B 站空降链接（OSS 自录归档无外部跳转链接，返回空串）.
 
     细节修正：
       - 带尾部斜杠 /video/{bvid}/ 避免触发 B 站 301 跳转丢失参数；
       - 单 P（page == 1）省略冗余 p=1，降低播放器忽略 t= 参数的概率；
       - t 参数严格取非负整数秒。
     """
+    if is_oss_bvid(bvid):
+        return ""
     sec = max(0, int(start_sec))
     if page and int(page) > 1:
         return f"https://www.bilibili.com/video/{bvid}/?p={int(page)}&t={sec}"
@@ -221,6 +226,7 @@ class SearchService:
                     "part_title": r["part_title"],
                     "video_url": build_bilibili_video_url(r["bvid"], int(r["page"])),
                     "jump_url": build_bilibili_jump_url(r["bvid"], int(r["page"]), start_sec),
+                    "is_external_playable": not is_oss_bvid(r["bvid"]),
                     "jump_sec": max(0, int(start_sec)),
                 }
 
@@ -317,7 +323,14 @@ class SearchService:
             "total": total,
             "limit": limit,
             "offset": offset,
-            "items": [dict(r) for r in rows],
+            "items": [
+                {
+                    **dict(r),
+                    "video_url": build_bilibili_video_url(str(r["bvid"]), int(r["page"])),
+                    "is_external_playable": not is_oss_bvid(str(r["bvid"])),
+                }
+                for r in rows
+            ],
         }
 
     def get_subtitle_window(

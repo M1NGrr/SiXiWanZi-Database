@@ -34,6 +34,12 @@ import httpx
 from .bilibili_client import BilibiliClient, DEFAULT_UA
 from .config import AppConfig, PROJECT_ROOT
 from .db import CorpusDB
+from .oss_bridge import (
+    extract_oss_segment_to_local_wav,
+    get_oss_cached_wav_path,
+    is_oss_bvid,
+    parse_oss_meta_from_video,
+)
 
 _CUDA_DLLS_REGISTERED = False
 _CUDA_REG_LOCK = threading.Lock()
@@ -1277,6 +1283,51 @@ def _prepare_part_fbanks(
     }
 
 
+def _load_part_mono_audio(
+    bili: BilibiliClient,
+    bvid: str,
+    page: int,
+    cid: Any,
+    raw_extra_meta: Any,
+    *,
+    keep_audio: bool = False,
+) -> Tuple[Any, int]:
+    """统一加载单分 P 16kHz 单声道音频（支持 OSS 共享缓存 WAV 与 B 站 DASH 流）."""
+    oss_meta = parse_oss_meta_from_video(raw_extra_meta)
+    if is_oss_bvid(bvid) or oss_meta is not None:
+        cached = None
+        if oss_meta and oss_meta.get("local_wav_path"):
+            cand = Path(str(oss_meta["local_wav_path"]))
+            if cand.exists() and cand.stat().st_size >= 3200:
+                cached = cand
+        if cached is None:
+            std = get_oss_cached_wav_path(bvid, page)
+            if std.exists() and std.stat().st_size >= 3200:
+                cached = std
+            elif oss_meta and oss_meta.get("oss_key"):
+                cached = extract_oss_segment_to_local_wav(str(oss_meta["oss_key"]), std)
+        if cached is None:
+            raise RuntimeError(f"OSS 分 P 缺少本地缓存音频且无法回源: {bvid} P{page}")
+        return _load_mono_wav(cached)
+
+    if not cid:
+        vinfo = bili.get_video_info(bvid)
+        pinfo = next((p for p in vinfo.pages if p.page == page), None)
+        if not pinfo:
+            raise ValueError(f"B 站未找到 {bvid} P{page}")
+        cid = pinfo.cid
+
+    with tempfile.TemporaryDirectory(prefix="sv_score_") as td:
+        wav_path = Path(td) / f"{bvid}_p{page}.wav"
+        _extract_bili_audio_wav(bili, bvid, int(cid), wav_path)
+        mono, sr = _load_mono_wav(wav_path)
+        if keep_audio:
+            save_copy = PROJECT_ROOT / "data" / "tmp_asr" / wav_path.name
+            save_copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(wav_path, save_copy)
+        return mono, sr
+
+
 def score_video_part(
     db: CorpusDB,
     cfg: AppConfig,
@@ -1320,27 +1371,19 @@ def score_video_part(
         db.update_part_voiceprint_scores(bvid, page, [], status="done")
         return {"bvid": bvid, "page": page, "total": 0, "host": 0, "mixed": 0, "external": 0}
 
-    cid = vid.get("cid")
-    if not cid:
-        vinfo = bili.get_video_info(bvid)
-        pinfo = next((p for p in vinfo.pages if p.page == page), None)
-        if not pinfo:
-            raise ValueError(f"B 站未找到 {bvid} P{page}")
-        cid = pinfo.cid
-
     t0 = time.perf_counter()
-    with tempfile.TemporaryDirectory(prefix="sv_score_") as td:
-        wav_path = Path(td) / f"{bvid}_p{page}.wav"
-        if progress_cb:
-            progress_cb(
-                f"下载音频并声纹打分: {up_name} {bvid} P{page} ({len(sub_rows)} 条字幕) | {str(vid.get('title') or '')[:28]}"
-            )
-        _extract_bili_audio_wav(bili, bvid, int(cid), wav_path)
-        mono, sr = _load_mono_wav(wav_path)
-        if keep_audio:
-            save_copy = PROJECT_ROOT / "data" / "tmp_asr" / wav_path.name
-            save_copy.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(wav_path, save_copy)
+    if progress_cb:
+        progress_cb(
+            f"下载音频并声纹打分: {up_name} {bvid} P{page} ({len(sub_rows)} 条字幕) | {str(vid.get('title') or '')[:28]}"
+        )
+    mono, sr = _load_part_mono_audio(
+        bili,
+        bvid,
+        page,
+        vid.get("cid"),
+        vid.get("extra_meta"),
+        keep_audio=keep_audio,
+    )
     elapsed_dl = time.perf_counter() - t0
 
     return _score_prefetched_part(
@@ -1482,24 +1525,16 @@ def run_voiceprint_scoring(
                         )
                         continue
 
-                    cid = t.get("cid")
-                    if not cid:
-                        vinfo = bili.get_video_info(t_bvid)
-                        pinfo = next((p for p in vinfo.pages if p.page == t_page), None)
-                        if not pinfo:
-                            raise ValueError(f"B 站未找到 {t_bvid} P{t_page}")
-                        cid = pinfo.cid
-
-                    with tempfile.TemporaryDirectory(prefix="sv_score_") as td:
-                        wav_path = Path(td) / f"{t_bvid}_p{t_page}.wav"
-                        _extract_bili_audio_wav(bili, t_bvid, int(cid), wav_path)
-                        mono, sr = _load_mono_wav(wav_path)
-                        if keep_audio:
-                            save_copy = PROJECT_ROOT / "data" / "tmp_asr" / wav_path.name
-                            save_copy.parent.mkdir(parents=True, exist_ok=True)
-                            shutil.copy2(wav_path, save_copy)
-
                     t_extra_meta = t.get("extra_meta")
+                    mono, sr = _load_part_mono_audio(
+                        bili,
+                        t_bvid,
+                        t_page,
+                        t.get("cid"),
+                        t_extra_meta,
+                        keep_audio=keep_audio,
+                    )
+
                     t_song_intervals = _parse_song_intervals_from_meta(t_extra_meta)
                     pack = (
                         _prepare_part_fbanks(mono, sr, sub_rows, song_intervals=t_song_intervals)
@@ -1673,6 +1708,14 @@ def classify_part_stream_scene(
 
     tot65 = sum(hi65.values())
     ranked = sorted(hi65.items(), key=lambda kv: (-kv[1], kv[0]))
+    if (up_name or "").strip() == GROUP_TAG_LABEL:
+        return {
+            "scene_type": "group",
+            "confidence": 0.95,
+            "rule": "group_up_name",
+            "participants": [sp for sp, _ in ranked[:4]] or [GROUP_TAG_LABEL],
+            "stats": {"tot65": tot65, "hi65": dict(hi65)},
+        }
     if len(ranked) < 2 or tot65 < 20:
         return {
             "scene_type": "solo",

@@ -25,6 +25,7 @@ MEMBER_PREFIX_MAP: Dict[str, str] = {
     "又一": "yy",
     "恬豆": "td",
     "梨安": "la",
+    "团播": "grp",
 }
 
 _RE_OFFICIAL_DT = re.compile(
