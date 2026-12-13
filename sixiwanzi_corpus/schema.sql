@@ -233,4 +233,4 @@ SELECT s.session_id,
   JOIN live_sessions AS s ON s.session_id = m.session_id
   JOIN videos AS v ON v.bvid = m.bvid AND v.page = m.page
  WHERE v.is_visible = 1
-   AND v.subtitle_status IN ('ok', 'asr_empty');
+   AND v.subtitle_status IN ('ok', 'asr_empty', 'no_subtitle');

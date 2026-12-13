@@ -32,7 +32,7 @@ _RE_OFFICIAL_DT = re.compile(
 )
 _RE_REC_SEC_COMPACT = re.compile(r"(20\d{2})(\d{2})(\d{2})[-_](\d{2})(\d{2})(\d{2})")
 _RE_REC_SEC = re.compile(
-    r"(20\d{2})[-./]?(\d{2})[-./]?(\d{2})[\s_-]+(\d{2})[-:](\d{2})[-:](\d{2})"
+    r"(20\d{2})[-./]?(\d{2})[-./]?(\d{2})[\s_+-]+(\d{2})[-:](\d{2})[-:](\d{2})"
 )
 _RE_REC_HM = re.compile(r"(20\d{2})(\d{2})(\d{2})[-_](\d{2})(\d{2})(?!\d)")
 _RE_MD_HM = re.compile(r"(\d{1,2})月(\d{1,2})日(\d{1,2})点(\d{1,2})分")
@@ -180,10 +180,10 @@ def clean_session_title(text: str) -> str:
     s = _RE_DT_PREFIX.sub("", s)
     s = _RE_NUM_PREFIX.sub("", s)
     s = _RE_OFFICIAL_DT.sub("", s)
-    for _ in range(4):
+    for _ in range(5):
         ns = re.sub(
             r"^[【\[]\s*(?:直播回放|直播录像|四禧丸子|沐霂是mumu呀|又一充电中|恬豆发芽了|梨安不迷路"
-            r"|无弹幕|弹幕|含弹幕|民间录播|恬豆录播|又一录播|沐霂录播|梨安录播)\s*[】\]]\s*",
+            r"|无弹幕|内嵌弹幕版|弹幕版|纯净版|弹幕|含弹幕|民间录播|恬豆录播|又一录播|沐霂录播|梨安录播)\s*[】\]]\s*",
             "",
             s,
             flags=re.IGNORECASE,
@@ -197,15 +197,31 @@ def clean_session_title(text: str) -> str:
         if ns == s:
             break
         s = ns
+    # 剥离任意位置的固定录播标签括号（如尾部的【直播录像】【含弹幕】）
     s = re.sub(
-        r"[-—\s]*(?:直播录播弹幕版|直播录播|直播回放|直播录像|内嵌弹幕版|弹幕版|纯净版|无弹幕).*$",
+        r"[【\[]\s*(?:直播录像|直播回放|内嵌弹幕版|弹幕版|纯净版|含弹幕|无弹幕|弹幕)\s*[】\]]",
+        " ",
+        s,
+        flags=re.IGNORECASE,
+    )
+    # 仅剥离尾部带分隔符的版本后缀（避免误切开头的 [弹幕版] 之后的正文）
+    s = re.sub(
+        r"[-—\s]+(?:直播录播弹幕版|直播录播|直播回放|直播录像|内嵌弹幕版|弹幕版|纯净版|无弹幕)(?:[-—\s]*(?:20\d{2}|2[2-9])[.\-/]\d{1,2}[.\-/]\d{1,2})?\s*$",
         "",
         s,
         flags=re.IGNORECASE,
     )
-    s = re.sub(r"[-—\s]*(?:20\d{2}|2[2-9])[.\-/]\d{1,2}[.\-/]\d{1,2}.*$", "", s)
-    s = re.sub(r"[-—\s]*20\d{6}(?:[-_]\d{4,6})?.*$", "", s)
-    s = re.sub(r"[【\[]\s*(?:直播录像|含弹幕|无弹幕|弹幕)\s*[】\]]", "", s)
+    # 剥离尾部的「—26.06.20直播回放」格式
+    s = re.sub(
+        r"[-—\s]*(?:20\d{2}|2[2-9])[.\-/]\d{1,2}[.\-/]\d{1,2}\s*(?:直播回放|直播录像|直播录播)\s*$",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    )
+    # 剥离日期/时间戳词元本身（不带 .*$，完整保留日期之后的主题正文，如「团播 2022.12.31 跨年咯！」->「团播 跨年咯！」）
+    s = re.sub(r"(?<!\d)(?:20\d{2}|2[2-9])[.\-/]\d{1,2}[.\-/]\d{1,2}(?:[-_\s]+\d{2}[:\-]\d{2}(?:[:\-]\d{2})?)?(?!\d)", " ", s)
+    s = re.sub(r"(?<!\d)20\d{6}(?:[-_]\d{4,6})?(?!\d)", " ", s)
+    s = re.sub(r"\s{2,}", " ", s)
     return s.strip(" -—~_·")
 
 
@@ -334,12 +350,13 @@ def _build_bv_blocks(rows: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any
             stitle = g[0]["topic"] if len(sub_groups) > 1 else (clean_session_title(bv_title) or g[0]["topic"])
 
             # 同小时内官方回放排序估算：用 pub_ts - duration 推算真实开播秒，并严格钳制在该 HH点场 1 小时窗内
+            # 注意：延迟投稿导致 est_off > dt+3599 时钳制到该小时末尾 dt+3599（绝不回退到整点 dt，避免把晚播长录播排到早播短录播前）
             est_sort_ts = dt.timestamp()
             if src == "official" and prec == "hour" and pub_ts > 0:
                 pub_dt_bj = datetime.fromtimestamp(pub_ts, _BEIJING_TZ).replace(tzinfo=None)
                 est_off = pub_dt_bj - timedelta(seconds=tot_dur)
                 diff_from_hour = (est_off - dt).total_seconds()
-                if -1800 <= diff_from_hour <= 9000:
+                if diff_from_hour >= -1800:
                     clamped = max(dt, min(dt + timedelta(seconds=3599), est_off))
                     est_sort_ts = clamped.timestamp()
 
@@ -351,6 +368,7 @@ def _build_bv_blocks(rows: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any
                     "start_dt": dt,
                     "prec": prec,
                     "est_sort_ts": est_sort_ts,
+                    "first_cid": int(g[0].get("cid") or 0),
                     "duration_sec": tot_dur,
                     "title": stitle or bv_title,
                     "ntitle": _norm_title_key(stitle or bv_title),
@@ -413,16 +431,28 @@ def _can_merge_block_into_session(
 
 def _sort_session_blocks(blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """对同一场次内的多个 BV 块按真实时间轴排定播放先后顺序."""
+    # 纯官方多 BV 场次：先按标题开播时刻（不同 HH点场），同小时内按 B 站录制创建 cid 升序
+    # （cid 在直播录播入列转码前分配，不受审核延迟投稿干扰，远比 pub_ts 稳定）
+    if blocks and all(b["source_type"] == "official" and b["prec"] != "date" for b in blocks):
+        return sorted(
+            blocks,
+            key=lambda b: (
+                b["start_dt"],
+                int(b.get("first_cid") or 0) if int(b.get("first_cid") or 0) > 0 else int(b["pub_ts"]),
+                b["bvid"],
+            ),
+        )
 
-    def _block_key(b: Dict[str, Any]) -> Tuple[int, float, int, str]:
+    def _block_key(b: Dict[str, Any]) -> Tuple[int, float, int, int, str]:
         min_page = min(b["pages"]) if b["pages"] else 1
+        cid_val = int(b.get("first_cid") or 0)
         # date 级民间补档且从 P2+ 开始（如官方有 P1、民间补 P2~P5），排在 P1 之后
         if b["prec"] == "date":
             if min_page > 1:
-                return (2, float(min_page), int(b["pub_ts"]), b["bvid"])
+                return (2, float(min_page), cid_val, int(b["pub_ts"]), b["bvid"])
             # date 级 P1 民间补档通常补的是官方开播前的缺失前段
-            return (0, float(min_page), int(b["pub_ts"]), b["bvid"])
-        return (1, float(b["est_sort_ts"]), min_page, b["bvid"])
+            return (0, float(min_page), cid_val, int(b["pub_ts"]), b["bvid"])
+        return (1, float(b["est_sort_ts"]), cid_val, min_page, b["bvid"])
 
     return sorted(blocks, key=_block_key)
 
@@ -607,7 +637,7 @@ def rebuild_live_sessions(
                        scene_type, extra_meta
                   FROM videos
                  WHERE is_visible = 1
-                   AND subtitle_status IN ('ok', 'asr_empty')
+                   AND subtitle_status IN ('ok', 'asr_empty', 'no_subtitle')
                  ORDER BY up_name ASC, pub_date ASC, pub_ts ASC, bvid ASC, page ASC
                 """
             ).fetchall()
@@ -790,7 +820,7 @@ def assign_sessions_for_parts(
                 continue
             if int(row["is_visible"] or 0) != 1:
                 continue
-            if str(row["subtitle_status"] or "") not in ("ok", "asr_empty"):
+            if str(row["subtitle_status"] or "") not in ("ok", "asr_empty", "no_subtitle"):
                 continue
             existing_seg = conn.execute(
                 "SELECT is_locked FROM session_video_segments WHERE bvid = ? AND page = ?",

@@ -3235,3 +3235,57 @@ def test_live_sessions_mapping_merge_split_lock_and_delta_sync(tmp_path: Path) -
     assert exp3["sessions_changed"] is True
     apply_delta(cloud_db, delta_file)
     assert get_session_manifest(cloud_db, session_id="td_custom_bw")[0]["session_title"] == "漫展特别直播（修订）"
+
+    # 5. 回归测试：同小时官方 BV 延迟投稿按 cid 升序、可见 no_subtitle 纳入视图、开头 [弹幕版] 与居中日期标题清洗
+    from sixiwanzi_corpus.sessions import clean_session_title
+
+    assert clean_session_title("[弹幕版]冰火歌会2023夏日冰火夜-四禧丸子出场") == "冰火歌会2023夏日冰火夜-四禧丸子出场"
+    assert clean_session_title("【四禧丸子】团播 2022.12.31 跨年咯！【直播录像】") == "团播 跨年咯！"
+    assert clean_session_title("【四禧丸子】 恬豆 杜松子 2022.11.23 豆老板的茶话会【直播录像】") == "杜松子 豆老板的茶话会"
+
+    reg_db = CorpusDB(tmp_path / "reg_sess.db")
+    reg_db.init_db()
+    # 模拟 la_20261128_21 / mm_20250518_20：早播短段(cid更小但审核晚) vs 晚播长段(cid更大) + 13s no_subtitle
+    reg_db.save_video_and_subtitles(
+        VideoRecord(
+            bvid="BV1SHORTNO13",
+            page=1,
+            cid=30001,
+            up_name="沐霂",
+            pub_date="2025-05-19",
+            pub_ts=1747600320,  # 较晚发布（模拟审核延迟）
+            duration_sec=13,
+            title="【直播回放】梨沐双播 2025年05月18日20点场",
+            part_title="【直播回放】梨沐双播 2025年05月18日20点场",
+            subtitle_lan="",
+            subtitle_status="no_subtitle",
+            is_visible=1,
+            extra_meta={"community_upload": False},
+        ),
+        [],
+    )
+    reg_db.save_video_and_subtitles(
+        VideoRecord(
+            bvid="BV1LONGLATE2",
+            page=1,
+            cid=30002,
+            up_name="沐霂",
+            pub_date="2025-05-19",
+            pub_ts=1747592940,  # 较早发布，但 cid 更大（后播长段）
+            duration_sec=14258,
+            title="【直播回放】梨沐双播 2025年05月18日20点场",
+            part_title="【直播回放】梨沐双播 2025年05月18日20点场",
+            subtitle_lan="asr-qwen3-1.7b",
+            subtitle_status="ok",
+            is_visible=1,
+            extra_meta={"community_upload": False},
+        ),
+        [],
+    )
+    reg_rep = rebuild_live_sessions(reg_db, dry_run=False)
+    assert reg_rep["total_visible_parts"] == 2
+    reg_rows = get_session_manifest(reg_db)
+    assert [(r["segment_order"], r["bvid"], r["subtitle_status"]) for r in reg_rows] == [
+        (1, "BV1SHORTNO13", "no_subtitle"),
+        (2, "BV1LONGLATE2", "ok"),
+    ]

@@ -142,6 +142,41 @@ class CorpusDB:
             )
             """
         )
+        # 幂等刷新 v_session_manifest 视图（确保包含全部可见的 ok / asr_empty / no_subtitle 分 P）
+        view_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'view' AND name = 'v_session_manifest'"
+        ).fetchone()
+        if view_row is None or "'no_subtitle'" not in str(view_row["sql"] or ""):
+            conn.execute("DROP VIEW IF EXISTS v_session_manifest")
+            conn.execute(
+                """
+                CREATE VIEW v_session_manifest AS
+                SELECT s.session_id,
+                       s.up_name,
+                       s.live_date,
+                       s.live_start_time,
+                       s.time_precision,
+                       s.session_title,
+                       s.scene_type,
+                       m.segment_order,
+                       m.bvid,
+                       m.page,
+                       COALESCE(v.cid, m.cid) AS cid,
+                       v.duration_sec,
+                       m.source_type,
+                       m.part_start_time,
+                       v.subtitle_status,
+                       v.line_count,
+                       v.title AS raw_title,
+                       v.part_title AS raw_part_title,
+                       m.match_reason
+                  FROM session_video_segments AS m
+                  JOIN live_sessions AS s ON s.session_id = m.session_id
+                  JOIN videos AS v ON v.bvid = m.bvid AND v.page = m.page
+                 WHERE v.is_visible = 1
+                   AND v.subtitle_status IN ('ok', 'asr_empty', 'no_subtitle')
+                """
+            )
 
     def get_video(self, bvid: str, page: int = 1) -> Optional[Dict[str, Any]]:
         with self.session() as conn:
