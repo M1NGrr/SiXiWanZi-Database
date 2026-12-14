@@ -1,7 +1,7 @@
 # 本地增量、转录与纠错运维速查表（OPS Cheatsheet）
 
 > **维护约定（自动同步更新）**：凡在本仓库新增、修改或删除任何本地运维脚本、增量同步逻辑、转录/声纹/纠错脚本、CLI 子命令或定时任务参数时，**必须同步更新本文件**，确保文档与当前主线代码保持一致。  
-> **最后核对基线**：`main` @ `2026-12-13`（已启用**多源增量同步框架** `官方回放 > 两位民间 UP > 云主机 OSS 自录` 与三方完整度交叉校验 / 冷静期拍板 / `.hold` 保护 / 云端内网流式抽音频、云主机自动差量热同步、**全局直播场次映射索引** `live_sessions / session_video_segments / v_session_manifest`、单视频补录分 P 级两层查重与仅入库无重复分 P 裁决、AST 歌曲区间持久化与 CAM++ 歌曲声纹回填、L1/L2/L2.5 歌单挖掘工具链，以及基于高置信声纹的单播/团播自动分类与严格并列 5 标签检索）  
+> **最后核对基线**：`main` @ `2026-12-15`（已启用正式域名 HTTPS 与云端一键公网启停开关 `sixiwanzi-site`、**多源增量同步框架** `官方回放 > 两位民间 UP > 云主机 OSS 自录` 与三方完整度交叉校验 / 冷静期拍板 / `.hold` 保护 / 云端内网流式抽音频、云主机自动差量热同步、**全局直播场次映射索引** `live_sessions / session_video_segments / v_session_manifest`、单视频补录分 P 级两层查重与仅入库无重复分 P 裁决、AST 歌曲区间持久化与 CAM++ 歌曲声纹回填、L1/L2/L2.5 歌单挖掘工具链，以及基于高置信声纹的单播/团播自动分类与严格并列 5 标签检索）  
 > **运行环境前提**：
 > - 所有命令默认在项目根目录 `C:\Users\M1NG\.t3\projects\project` 的 **Windows PowerShell 5.1** 中执行（命令串联用 `;`，**不使用 `&&` / `||`**）。
 > - **双虚拟环境严格隔离**：
@@ -32,6 +32,7 @@
 | **场次映射** | `sixiwanzi_corpus/sessions.py`（`run.py rebuild-sessions` / `assign-session`） | 全局直播场次映射索引（`live_sessions` + `session_video_segments` + 扁平只读视图 `v_session_manifest`），支持跨 BV 同场归档、单 BV 拆多场、增量自动归类、人工加锁与差量热同步上云 | `.venv` | 是（`--dry-run` 只读） | 否 |
 | **统一 CLI** | `sixiwanzi_corpus/cli.py`（`run.py`） | 全功能 CLI 入口（登录、元信息抓取、声纹、场次映射、纠错、索引优化、检索、可见性、本地 Web/校对台） | `.venv` | 视子命令 | 仅声纹/补录 |
 | **云端同步** | `scripts/sync_to_cloud.ps1` / `scripts/deploy_code_only.ps1` | 本地主库差量热同步上云（已接入 `auto_sync.ps1` 阶段 4，支持 `-SyncOnly -NonInteractive`）/ 仅发布代码与公告 | 自动切换 / SSH | 本地+云端 | 可选（`-SyncOnly` 不占） |
+| **云端开关** | 云主机 `/usr/local/bin/sixiwanzi-site` | 一键切换云端 Nginx 公网 HTTPS 开放（`open`）、防爬闭站（`close`，80 断连 `444` / 443 拒绝 TLS 握手，不影响 SSH 同步）与状态查询（`status`） | 云端 SSH | 否 | 否 |
 
 ---
 
@@ -489,6 +490,7 @@ nvidia-smi
 | `scripts/deploy_code_only.ps1` | 仅拉取 GitHub `origin/main` 最新代码、覆盖同步公告 `config/announcements.json` 并平滑重启云端服务（不动云端数据库；修改前后端代码需先 `git push`） | `powershell -ExecutionPolicy Bypass -File scripts\deploy_code_only.ps1` |
 | `scripts/auto_sync.ps1`（阶段 4） | 每晚定时同步合入本地主库后自动执行云端热同步；如需仅同步本地可加 `-SkipCloudSync` | `powershell -ExecutionPolicy Bypass -File scripts\auto_sync.ps1 -Limit 10 -SkipCloudSync` |
 | `scripts/deploy_cloud.sh` | 云主机首次初始化部署脚本（配置 2G Swap、Nginx、`sixiwanzi-api` 只读 systemd 服务与 Python 环境，在云主机 root 下执行） | `sudo bash /opt/sixiwanzi/scripts/deploy_cloud.sh` |
+| 云主机 `/usr/local/bin/sixiwanzi-site` | 一键切换公网 HTTPS 访问开放/临时防爬闭站（`close` 时 80 断连 `444`、443 拒绝 TLS 握手，不影响 SSH 同步与 `127.0.0.1:8000`；`<CLOUD_HOST>` 见 `.cloud_sync.env`） | 开放：`ssh <CLOUD_HOST> "sixiwanzi-site open"`<br>闭站：`ssh <CLOUD_HOST> "sixiwanzi-site close"`<br>状态：`ssh <CLOUD_HOST> "sixiwanzi-site status"` |
 
 ---
 
@@ -523,3 +525,4 @@ nvidia-smi
 | **手动将本地字幕增量/校对改动热同步到云端** | `powershell -ExecutionPolicy Bypass -File scripts\sync_to_cloud.ps1 -SyncOnly`（每晚 21:00 `auto_sync.ps1` 亦会自动执行） |
 | **将已 push 到 GitHub 的前后端代码/公告发布上云** | `powershell -ExecutionPolicy Bypass -File scripts\deploy_code_only.ps1` |
 | **仅更新线上公告（`config/announcements.json`）** | `powershell -ExecutionPolicy Bypass -File scripts\deploy_code_only.ps1` |
+| **一键恢复 / 临时关闭云端公网 HTTPS 访问** | 开放：`ssh <CLOUD_HOST> "sixiwanzi-site open"` / 防爬闭站：`ssh <CLOUD_HOST> "sixiwanzi-site close"` / 查状态：`ssh <CLOUD_HOST> "sixiwanzi-site status"`（`<CLOUD_HOST>` 见 `.cloud_sync.env`） |
