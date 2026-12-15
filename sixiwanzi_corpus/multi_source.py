@@ -2,7 +2,7 @@
 
 支持三个优先级来源：
   1. 官方回放（4 位成员官方直播回放列表，priority=10）
-  2. 民间 UP 录播（如 @小海獭kiku 无弹幕合集 priority=20、@丸子弹幕版录播机 priority=25）
+  2. 民间 UP 录播（如 @小海獭kiku 无弹幕合集 priority=20、@愉光Omega 无弹幕录播 priority=22、@丸子弹幕版录播机 priority=25）
   3. 云主机自录 OSS（阿里云主机四房间监录 + OSS 暂存，priority=30）
 
 核心设计：
@@ -58,8 +58,9 @@ _RE_CLEAN_PAGE = re.compile(r"纯净版|无弹幕|去弹幕", re.IGNORECASE)
 _RE_DANMU_PAGE = re.compile(r"弹幕版|内嵌弹幕|有弹幕", re.IGNORECASE)
 _RE_TITLE_NOISE = re.compile(
     r"【[^】]*?(?:直播回放|直播录播|直播录像|无弹幕|弹幕版|纯净版|水印|沐霂是mumu呀|又一充电中|恬豆发芽了|梨安不迷路|四禧丸子|团播)[^】]*?】"
+    r"|【(?:沐霂|又一|恬豆|梨安)】"
     r"|直播回放|直播录播|弹幕版|无弹幕|纯净版|录播|回放"
-    r"|20\d{2}[年.\-/]\d{1,2}[月.\-/]\d{1,2}[日]?(?:\d{1,2}点(?:\d{1,2}分)?场?)?"
+    r"|20\d{2}[年.\-/]\d{1,2}[月.\-/]\d{1,2}[日]?(?:[-_\s]+\d{2}[:\-]\d{2}(?:[:\-]\d{2}(?:-\d{3})?)?|\d{1,2}点(?:\d{1,2}分)?场?)?"
     r"|(?<!\d)2[2-9][.\-/]\d{1,2}[.\-/]\d{1,2}(?!\d)",
     re.IGNORECASE,
 )
@@ -595,17 +596,31 @@ def _find_or_create_event_key(
             if not same_up and not group_bridge:
                 continue
 
-            # 不把同 source_type 的两个不同 source_key 混为同一场（如单日早晚两场）
-            same_src_conflict = conn.execute(
-                """
-                SELECT 1 FROM ms_candidates
-                 WHERE event_key = ? AND source_type = ? AND source_key != ?
-                 LIMIT 1
-                """,
-                (ev["event_key"], cand.source_type, cand.source_key),
-            ).fetchone()
-            if same_src_conflict:
-                continue
+            # 不把同一来源主体（同 source_type + 同 source_label）的两个不同 source_key 混为同一场；
+            # 允许不同民间 UP（如 小海獭kiku 与 愉光Omega）共享同一 event_key，也允许同一民间 UP 对同场次的双投稿归并。
+            sim = title_similarity(str(ev["title_norm"] or ""), norm_t)
+            if cand.source_type in ("official", "oss"):
+                same_src_conflict = conn.execute(
+                    """
+                    SELECT 1 FROM ms_candidates
+                     WHERE event_key = ? AND source_type = ? AND source_key != ?
+                     LIMIT 1
+                    """,
+                    (ev["event_key"], cand.source_type, cand.source_key),
+                ).fetchone()
+                if same_src_conflict:
+                    continue
+            else:
+                same_up_conflict = conn.execute(
+                    """
+                    SELECT 1 FROM ms_candidates
+                     WHERE event_key = ? AND source_type = ? AND source_label = ? AND source_key != ?
+                     LIMIT 1
+                    """,
+                    (ev["event_key"], cand.source_type, cand.source_label, cand.source_key),
+                ).fetchone()
+                if same_up_conflict and sim < 0.70:
+                    continue
 
             # 若均有开播时间戳，且间隔超过 3 小时则视为不同场次
             ev_ts = ev["live_start_ts"]
@@ -613,7 +628,6 @@ def _find_or_create_event_key(
                 if abs(int(ev_ts) - int(cand.live_start_ts)) > 3 * 3600:
                     continue
 
-            sim = title_similarity(str(ev["title_norm"] or ""), norm_t)
             ev_dur = int(ev["ref_duration_sec"] or 0)
             dur_close = (
                 ev_dur > 0
@@ -1339,7 +1353,7 @@ def stage_incremental_multi_source(
                     _upsert_candidate_into_pool(cache_db, cand, ms_cfg.group_up_name, now_iso)
                     source_counts["oss"] += 1
 
-        # ── 3. 探测民间 UP 主最新录播（小海獭kiku & 丸子弹幕版录播机） ──
+        # ── 3. 探测民间 UP 主最新录播（小海獭kiku / 愉光Omega / 丸子弹幕版录播机等） ──
         if enable_community and config.community_sources:
             for csrc in config.community_sources:
                 if not csrc.enabled:
@@ -1365,11 +1379,20 @@ def stage_incremental_multi_source(
                     continue
 
                 emit(f"[民间·{csrc.label}] 扫描最新 {len(cbriefs)} 条投稿...")
-                stype = "community_clean" if csrc.prefer_clean else "community_danmu"
                 for brief in cbriefs:
                     bvid = (brief.bvid or "").strip()
                     if not bvid:
                         continue
+                    # 单个投稿标题若明确标为弹幕版（且非无弹幕），自动降级为 community_danmu
+                    title_is_danmu = bool(_RE_DANMU_PAGE.search(brief.title or "")) and not bool(
+                        _RE_CLEAN_PAGE.search(brief.title or "")
+                    )
+                    if csrc.prefer_clean and not title_is_danmu:
+                        stype = "community_clean"
+                        eff_priority = int(csrc.priority)
+                    else:
+                        stype = "community_danmu"
+                        eff_priority = max(int(csrc.priority), SOURCE_PRIORITY_COMMUNITY_DANMU)
                     up_name, is_grp = parse_member_from_community_title(brief.title, config)
                     if not up_name:
                         continue
@@ -1418,7 +1441,7 @@ def stage_incremental_multi_source(
                         source_type=stype,
                         source_key=bvid,
                         source_label=csrc.label,
-                        source_priority=csrc.priority,
+                        source_priority=eff_priority,
                         up_name=up_name,
                         live_date=live_date,
                         live_start_ts=start_ts,

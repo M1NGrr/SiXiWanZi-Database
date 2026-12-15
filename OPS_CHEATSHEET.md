@@ -1,7 +1,7 @@
 # 本地增量、转录与纠错运维速查表（OPS Cheatsheet）
 
 > **维护约定（自动同步更新）**：凡在本仓库新增、修改或删除任何本地运维脚本、增量同步逻辑、转录/声纹/纠错脚本、CLI 子命令或定时任务参数时，**必须同步更新本文件**，确保文档与当前主线代码保持一致。  
-> **最后核对基线**：`main` @ `2026-12-15`（已启用正式域名 HTTPS 与云端一键公网启停开关 `sixiwanzi-site`、**多源增量同步框架** `官方回放 > 两位民间 UP > 云主机 OSS 自录` 与三方完整度交叉校验 / 冷静期拍板 / `.hold` 保护 / 云端内网流式抽音频、云主机自动差量热同步、**全局直播场次映射索引** `live_sessions / session_video_segments / v_session_manifest`、单视频补录分 P 级两层查重与仅入库无重复分 P 裁决、AST 歌曲区间持久化与 CAM++ 歌曲声纹回填、L1/L2/L2.5 歌单挖掘工具链，以及基于高置信声纹的单播/团播自动分类与严格并列 5 标签检索）  
+> **最后核对基线**：`main` @ `2026-12-16`（已启用正式域名 HTTPS 与云端一键公网启停开关 `sixiwanzi-site`、**多源增量同步框架** `官方回放 > 三位民间 UP（@小海獭kiku / @愉光Omega / @丸子弹幕版录播机）> 云主机 OSS 自录` 与三方完整度交叉校验 / 冷静期拍板 / `.hold` 保护 / 云端内网流式抽音频、云主机自动差量热同步、**全局直播场次映射索引** `live_sessions / session_video_segments / v_session_manifest`、单视频补录分 P 级两层查重与仅入库无重复分 P 裁决、AST 歌曲区间持久化与 CAM++ 歌曲声纹回填、L1/L2/L2.5 歌单挖掘工具链，以及基于高置信声纹的单播/团播自动分类与严格并列 5 标签检索）  
 > **运行环境前提**：
 > - 所有命令默认在项目根目录 `C:\Users\M1NG\.t3\projects\project` 的 **Windows PowerShell 5.1** 中执行（命令串联用 `;`，**不使用 `&&` / `||`**）。
 > - **双虚拟环境严格隔离**：
@@ -17,7 +17,7 @@
 | **定时增量** | `scripts/manage_auto_sync_task.ps1` | 管理 Windows 定时任务 `SiXiWanZi-AutoSync`（安装 / 改时间 / 查状态含云同步配置 / 立即触发 / 暂停 / 卸载） | PowerShell | 否 | 否 |
 | **定时增量** | `scripts/auto_sync.ps1` | 四阶段定时自动同步主脚本（单实例锁 + 多源增量交叉校验与冷静期裁决 + 隔离缓存库 + 桌面提醒 + 自动清理暂停标记 + 阶段 4 云端差量热同步；支持 `-OfficialOnly` 退回纯官方模式） | 自动切换双环境 | 仅完工分 P 原子合入 | 有新任务时占 GPU |
 | **定时增量** | `scripts/pause_auto_sync.ps1` | 一键临时暂停自动同步（同时写入 `PAUSE_AUTO_SYNC` / `PAUSE_QWEN3` / `PAUSE_SV` / `PAUSE_SONG`，当前分 P 落库即退） | PowerShell | 否 | 释放 GPU |
-| **多源裁决与 OSS 桥** | `sixiwanzi_corpus/multi_source.py` + `sixiwanzi_corpus/oss_bridge.py` | 多源增量检测（官方 4 人 + `@小海獭kiku` + `@丸子弹幕版录播机` + 云主机自录 OSS）、三方完整度交叉验证、冷静期观察池（缓存库 `ms_events`/`ms_candidates`）、OSS `.hold` 加解锁与云主机内网零占盘流式抽音频 | `.venv` | 否（仅写缓存库） | 否 |
+| **多源裁决与 OSS 桥** | `sixiwanzi_corpus/multi_source.py` + `sixiwanzi_corpus/oss_bridge.py` | 多源增量检测（官方 4 人 + `@小海獭kiku` + `@愉光Omega` + `@丸子弹幕版录播机` + 云主机自录 OSS）、三方完整度交叉验证、冷静期观察池（缓存库 `ms_events`/`ms_candidates`）、OSS `.hold` 加解锁与云主机内网零占盘流式抽音频 | `.venv` | 否（仅写缓存库） | 否 |
 | **缓存库** | `sixiwanzi_corpus/incremental_staging.py` | 隔离缓存库引擎（`stage [--mode multi|official]` 多源/官方发现登记 / `events` 查观察池 / `status` 查队列 / `commit` 严格门禁原子合入主库并清理 OSS 本地共享 WAV） | `.venv` | 仅 `commit` 原子写入 | 否 |
 | **主动补录** | `sixiwanzi_corpus/manual_backfill.py`（`run.py backfill-video`） | 主动补录单个视频（支持民间录播、**分 P 级两层查重** + 独立暂存库 `data/manual_backfill_staging.db` 隔离转录、仅入库无重复分 P 裁决、声纹、纠错与原子合入） | `.venv`（内调 Qwen） | 通过查重后原子合入 | 是（除非 `--register-only` / `--precheck-only`） |
 | **转录流水线** | `scripts/run_qwen3_correction.ps1` | 主库手动一键转录与收口流水线（Qwen3-ASR → 5-Prototype 声纹 → v1.3 纠错 → FTS5 优化） | 自动切换双环境 | 是 | 是 |
@@ -41,7 +41,7 @@
 默认已注册 Windows 计划任务 **`SiXiWanZi-AutoSync`**：每晚 **`21:00`（UTC+8）** 隐藏黑框触发，若关机错过则下次开机登录后自动补跑（`StartWhenAvailable = True`）。
 
 ### 执行内容说明
-1. **阶段 1（零 GPU · 多源交叉校验）**：对比主库 `data\sixiwanzi_subtitles.db`（只读）与缓存库 `data\incremental_cache.db`，默认以 `--mode multi` 同时探测 **官方 4 位成员回放列表 > 两位民间 UP（`@小海獭kiku` 无弹幕合集、`@丸子弹幕版录播机`）> 云主机自录 OSS（`report.json` + `staging/live/`）**，并在缓存库 `ms_events`/`ms_candidates` 中做三方完整度交叉校验：
+1. **阶段 1（零 GPU · 多源交叉校验）**：对比主库 `data\sixiwanzi_subtitles.db`（只读）与缓存库 `data\incremental_cache.db`，默认以 `--mode multi` 同时探测 **官方 4 位成员回放列表 > 三位民间 UP（`@小海獭kiku` 无弹幕合集 `priority=20`、`@愉光Omega` 无弹幕录播 `priority=22`、`@丸子弹幕版录播机` `priority=25`）> 云主机自录 OSS（`report.json` + `staging/live/`）**，并在缓存库 `ms_events`/`ms_candidates` 中做三方完整度交叉校验：
    - 官方已上架且相对基准完整（`>=93%` 或差值 `<=10 分钟`）：**当晚零延迟直通入队**（但若尚无 OSS `report.json` 且云主机仍在录制或上传该主播当日任务，自动暂缓一轮避免残缺官方抢跑；同时保留官方同 BV 追加分 P 自动发现）；
    - 官方暂缺或残缺：进入冷静期观察，至 **OSS 到期日（`completed_at + 3 天`）21:00**（无 OSS 场次满 48h）再做最终拍板，按 `官方 > 完整民间无弹幕 > 完整民间弹幕 > OSS` 择优入队（无具体成员归属的民间 `【四禧丸子】` 团播自动归属 `up_name='团播', scene_type='group'`）；
    - 仅当到期仍无完整 B 站源、需启用 OSS 兜底时：先严格核验 `report.json` 全部录制分段均在 OSS 且字节数一致（杜绝拉取半成品），写入 `staging/live/<主播名>/<日期>/.hold` 防 `23:59` 清理，严格遵守云主机「录制优先」（直播中自动保留 `.hold` 避让），空闲后经云主机免费内网流式抽 16kHz 轻量化音频回本机 `data\tmp_asr\oss_audio\` 缓存并立即释放 `.hold`，以合成 ID `OSS_<YYYYMMDD>_<成员代码>_<序号>` 走完整转录声纹链路（前端自动展示「自录纯字幕归档」无跳转链接）。

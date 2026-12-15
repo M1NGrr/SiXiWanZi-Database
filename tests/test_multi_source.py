@@ -1077,3 +1077,140 @@ def test_partial_overlap_trim_merge_after_and_before_session_ordering(tmp_path: 
     ]
 
 
+def test_multi_source_dual_clean_community_sources_and_yuguang_title_norm(tmp_path: Path) -> None:
+    """多位无弹幕民间 UP（小海獭kiku + 愉光Omega）归并入同一 event_key，且愉光标题能干净归一化并参与完整度裁决."""
+    from sixiwanzi_corpus.multi_source import normalize_live_title
+    from sixiwanzi_corpus.sessions import clean_session_title
+
+    # 1. 愉光Omega 典型标题清洗 & 归一化验证
+    assert (
+        clean_session_title("【梨安不迷路】录播(无弹幕)| 【GTA6】清纯女大初次玩~~~-2026-11-22 16-33-40-308~")
+        == "【GTA6】清纯女大初次玩"
+    )
+    assert (
+        clean_session_title("【梨安不迷路】录播(无弹幕)|2026-12-15 17-59-10 一起看回魂夜！！")
+        == "一起看回魂夜！！"
+    )
+    assert (
+        clean_session_title("【恬豆】直播回放|旅行小豆回来啦！|2025-5-13")
+        == "旅行小豆回来啦！"
+    )
+    assert normalize_live_title("【梨安不迷路】录播(无弹幕)|2026-12-15 17-59-10 一起看回魂夜！！") == "一起看回魂夜"
+
+    # 2. 双无弹幕民间 UP 同场归并：小海獭残缺(3600s) vs 愉光完整(14400s) -> 归入同一 event_key 且满 48h 选中愉光完整版
+    cfg = load_config()
+    assert any(s.uid == 3546873990219945 and s.enabled for s in cfg.community_sources)
+
+    main_db = CorpusDB(tmp_path / "main.db")
+    cache_db = CorpusDB(tmp_path / "cache.db")
+    main_db.init_db()
+    cache_db.init_db()
+
+    kiku_bv = "BV1KIKUSHORT"
+    yg_bv = "BV1YUGUANFULL"
+    yg_mirror_bv = "BV1YUGUANMIRR"
+    bili = _FakeBilibiliClient()
+    bili.season_map[8601442] = [
+        SpaceVideoBrief(
+            bvid=kiku_bv,
+            title="【梨安不迷路】【无弹幕】一起看回魂夜！！—26.12.22直播回放",
+            pub_ts=1797940800,
+            pub_date="2026-12-22",
+            duration_sec=3600,
+            author="小海獭kiku",
+            mid=3691006457285517,
+        )
+    ]
+    bili.upload_map[3546873990219945] = [
+        SpaceVideoBrief(
+            bvid=yg_bv,
+            title="【梨安不迷路】录播(无弹幕)|2026-12-22 18-00-10 一起看回魂夜！！",
+            pub_ts=1797940900,
+            pub_date="2026-12-22",
+            duration_sec=14400,
+            author="愉光Omega",
+            mid=3546873990219945,
+        ),
+        SpaceVideoBrief(
+            bvid=yg_mirror_bv,
+            title="【梨安不迷路】录播(无弹幕)| 一起看回魂夜！！-2026-12-22 18-00-25-422~",
+            pub_ts=1797940920,
+            pub_date="2026-12-22",
+            duration_sec=14390,
+            author="愉光Omega",
+            mid=3546873990219945,
+        ),
+    ]
+    bili.video_infos[kiku_bv] = VideoInfo(
+        bvid=kiku_bv,
+        aid=1001,
+        title="【梨安不迷路】【无弹幕】一起看回魂夜！！—26.12.22直播回放",
+        desc="",
+        up_uid=3691006457285517,
+        raw_up_name="小海獭kiku",
+        pub_ts=1797940800,
+        pub_date="2026-12-22",
+        duration_sec=3600,
+        pages=[VideoPageInfo(page=1, cid=10001, part_title="P1", duration_sec=3600)],
+    )
+    bili.video_infos[yg_bv] = VideoInfo(
+        bvid=yg_bv,
+        aid=1002,
+        title="【梨安不迷路】录播(无弹幕)|2026-12-22 18-00-10 一起看回魂夜！！",
+        desc="",
+        up_uid=3546873990219945,
+        raw_up_name="愉光Omega",
+        pub_ts=1797940900,
+        pub_date="2026-12-22",
+        duration_sec=14400,
+        pages=[
+            VideoPageInfo(page=1, cid=20001, part_title="P1", duration_sec=7200),
+            VideoPageInfo(page=2, cid=20002, part_title="P2", duration_sec=7200),
+        ],
+    )
+    bili.video_infos[yg_mirror_bv] = VideoInfo(
+        bvid=yg_mirror_bv,
+        aid=1003,
+        title="【梨安不迷路】录播(无弹幕)| 一起看回魂夜！！-2026-12-22 18-00-25-422~",
+        desc="",
+        up_uid=3546873990219945,
+        raw_up_name="愉光Omega",
+        pub_ts=1797940920,
+        pub_date="2026-12-22",
+        duration_sec=14390,
+        pages=[
+            VideoPageInfo(page=1, cid=30001, part_title="P1", duration_sec=7200),
+            VideoPageInfo(page=2, cid=30002, part_title="P2", duration_sec=7190),
+        ],
+    )
+
+    t0 = datetime(2026, 12, 22, 22, 0, tzinfo=BEIJING_TZ).astimezone(timezone.utc)
+    r1 = stage_incremental_multi_source(
+        main_db,
+        cache_db,
+        cfg,
+        now_utc=t0,
+        client=bili,
+        enable_oss=False,
+    )
+    # 三个候选（小海獭 + 愉光双投稿）必须全部归并入唯一的 1 个事件，绝不裂成多个事件
+    evs = list_multi_source_events(cache_db, include_committed=True)["events"]
+    assert len(evs) == 1
+    assert len(evs[0]["candidates"]) == 3
+    assert r1["events_observing"] == 1
+
+    # 满 48 小时后拍板：自动选中更完整的愉光Omega（14400s），不选残缺的小海獭（3600s）
+    r2 = stage_incremental_multi_source(
+        main_db,
+        cache_db,
+        cfg,
+        now_utc=t0 + timedelta(hours=49),
+        client=bili,
+        enable_oss=False,
+    )
+    assert r2["parts_staged_pending"] == 2
+    assert cache_db.get_video(yg_bv, 1) is not None
+    assert cache_db.get_video(kiku_bv, 1) is None
+
+
+

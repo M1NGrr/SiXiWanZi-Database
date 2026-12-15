@@ -59,6 +59,15 @@
     },
     {
       "enabled": true,
+      "uid": 3546873990219945,
+      "label": "愉光Omega",
+      "kind": "upload",
+      "priority": 22,
+      "prefer_clean": true,
+      "limit": 20
+    },
+    {
+      "enabled": true,
       "uid": 1497560529,
       "label": "丸子弹幕版录播机",
       "kind": "upload",
