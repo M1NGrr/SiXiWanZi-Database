@@ -69,4 +69,7 @@ B 站直播回放元数据 ─▶ 隔离缓存库 (incremental_cache.db)
 
 - 本项目基于 **[MIT License](LICENSE)** 开源。
 - 本项目基于开源项目 **[RicojrH/zhijiang-database](https://github.com/RicojrH/zhijiang-database)**（枝江数据库）二次开发，特此向原作者 **B 站 [`@没品人类之一`](https://space.bilibili.com/396896138)** 致谢！原项目的核心检索框架、前后端分离设计与差量热同步引擎均源自上游仓库，并完整保留原 MIT 版权声明。
+- **民间录播源致谢**：感谢以下为四禧丸子历史缺失与残缺场次提供宝贵录播补档的 B 站录播 UP 主：
+  [`@丸子弹幕版录播机`](https://space.bilibili.com/1497560529)、[`@小海獭kiku`](https://space.bilibili.com/3691006457285517)、[`@愉光Omega`](https://space.bilibili.com/3546873990219945)、[`@四禧录播机`](https://space.bilibili.com/136868285)、[`@单推不是唯唯`](https://space.bilibili.com/306301055)、[`@蜘蛛侠_Official`](https://space.bilibili.com/35988650)、[`@鎏绶`](https://space.bilibili.com/526364731)、[`@秩序丶安`](https://space.bilibili.com/1113769832)，以及早期民间录播 UP（`UID 1563329562`，账号已注销）。
+- **场次完整性核对参考**：感谢开源项目 **[QianQiuZy/VR_douchong](https://github.com/QianQiuZy/VR_douchong)**（[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)）提供的历史开播场次核对参考数据。
 - 所有字幕内容均源自 B 站公开直播回放音频，点击链接直达 B 站原视频，相关内容版权归原主播及对应版权方所有。
