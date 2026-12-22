@@ -4,16 +4,14 @@
   - 仅在真正执行声纹提取/打分时按需导入 numpy 与 sherpa_onnx，云端公网只读服务器零 ML 依赖；
   - 4 位成员声纹模板以轻量 JSON 保存在 config/voiceprints.json（约 12 KB）；
   - 27 MB CAM++ ONNX 模型默认缓存在 data/models/ 下，缺失时支持自动下载；
-  - 采用三段式判定规则（不重跑 Whisper 重切字幕）：
-      1) 主阈值：sim_mean >= 0.50 -> host（主播原声）
-      2) 拼接句召回：sim_peak >= 0.52 -> mixed（半句主播插嘴 + 半句外部原声）
-      3) 上下文平滑：sim_mean >= 0.45 且 1.0s 内紧邻 >= 0.54 的高置信主播句 -> host
-      4) 其余 -> external（Re 视频/电影/综艺/BGM 非主播原声）
+  - 生产打分使用 Guard v2，兼容保留旧的单标量分类 API。
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import os
 import queue
 import re
@@ -24,10 +22,13 @@ import tempfile
 import threading
 import time
 import wave
-from collections import defaultdict
+from collections import Counter, defaultdict
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from zipfile import BadZipFile
 
 import httpx
 
@@ -467,15 +468,14 @@ def _extract_kaldi_fbank(mono: Any, sr: int = 16000) -> Any:
     return feats
 
 
-_FIXED_GPU_BUCKETS = (140, 150, 180, 220, 260, 320, 400, 500, 650, 850)
+_FIXED_GPU_BUCKETS = (60, 90, 120, 140, 150, 155, 165, 180, 220, 260, 320, 400, 500, 650, 850)
 
 
 def _pick_gpu_bucket(n_frames: int) -> int:
-    if n_frames in (140, 150):
-        return n_frames
     for b in _FIXED_GPU_BUCKETS:
-        if n_frames <= b + 15:
+        if n_frames <= b:
             return b
+    # 注册等旧调用者可能传入长录音，生产字幕已在切片时分段。
     return _FIXED_GPU_BUCKETS[-1]
 
 
@@ -910,6 +910,7 @@ class VoiceprintScoreSummary:
     lines_host: int = 0
     lines_mixed: int = 0
     lines_external: int = 0
+    lines_unknown: int = 0
     elapsed_sec: float = 0.0
     errors: List[str] = field(default_factory=list)
 
@@ -922,6 +923,7 @@ def list_voiceprint_targets(
     up_name: Optional[str] = None,
     re_only: bool = False,
     force: bool = False,
+    upgrade_v2: bool = False,
     limit: Optional[int] = 10,
 ) -> List[Dict[str, Any]]:
     """查询待执行声纹打分的已入库视频分 P."""
@@ -937,7 +939,7 @@ def list_voiceprint_targets(
     if up_name:
         clauses.append("up_name = ?")
         params.append(up_name.strip())
-    if not force:
+    if not force and not upgrade_v2:
         clauses.append("(voiceprint_status IS NULL OR voiceprint_status = '' OR voiceprint_status = 'none')")
 
     with db.session() as conn:
@@ -953,11 +955,328 @@ def list_voiceprint_targets(
         ).fetchall()
 
     targets = [dict(r) for r in rows]
+    if upgrade_v2 and not force:
+        filtered: List[Dict[str, Any]] = []
+        for t in targets:
+            try:
+                meta = _metadata(t.get("extra_meta"))
+            except ValueError:
+                meta = {}
+            vp_meta = meta.get("voiceprint") if isinstance(meta.get("voiceprint"), dict) else {}
+            if vp_meta.get("version") != 2 or str(t.get("voiceprint_status") or "") != "done":
+                filtered.append(t)
+        targets = filtered
     if re_only and not bvid:
         targets = [t for t in targets if is_re_watch_title(str(t.get("title") or ""))]
     if limit is not None and limit > 0:
         targets = targets[:limit]
     return targets
+
+
+FEATURE_VERSION = "v2_campplus"
+
+
+def _safe_slice(mono, sr, rows, i):
+    """限制补帧边界，按 20ms RMS 裁剪并保留 80ms 上下文。"""
+    np = _require_numpy()
+    s, e = (round(rows[i][k] * sr) for k in ("start_sec", "end_sec"))
+    pad = max(0, (round(1.4 * sr) - (e - s)) // 2) if e - s >= .4 * sr else 0
+    lo = max(0, s - pad, round(rows[i-1]["end_sec"] * sr) if i else 0)
+    hi = min(len(mono), e + pad, round(rows[i+1]["start_sec"] * sr) if i+1 < len(rows) else len(mono))
+    raw = mono[max(lo, s):max(0, min(hi, e))]
+    x = mono[lo:max(lo, hi)]
+    frame = round(.02 * sr)
+    n = len(x) // frame
+    if n < 5:
+        return raw, x[:0], 0.
+    power = np.mean(x[:frame*n].reshape(n, frame)**2, axis=1)
+    p90 = float(np.percentile(power, 90))
+    active = np.flatnonzero(power > max(1e-6, p90 * .003))
+    if len(active) < 5:
+        return raw, x[:0], math.sqrt(p90)
+    left = max(0, (active[0] - 4) * frame)
+    right = min(len(x), (active[-1] + 5) * frame)
+    trimmed = x[left:right]
+    if len(trimmed) < .4 * sr:
+        trimmed = np.pad(trimmed, (0, round(.4 * sr) - len(trimmed)))
+    return raw, trimmed, math.sqrt(p90)
+
+
+def _prepare_part_fbanks(mono, sr, sub_rows, *, song_intervals=None, cpu=False):
+    """预取 GPU 特征，或为 sherpa 保留完全相同的波形切片。"""
+    np = _require_numpy()
+    pack = {k: [] for k in ("chunks", "index", "windows", "wi", "rms", "p90", "songs", "si")}
+
+    def prepare(x):
+        return x if cpu else _extract_kaldi_fbank(x, sr)
+
+    win = round(sr * 1.5)
+    for i in range(len(sub_rows)):
+        raw, x, p90 = _safe_slice(mono, sr, sub_rows, i)
+        pack["p90"].append(p90)
+        if not len(x):
+            continue
+        for piece in np.array_split(x, math.ceil(len(x) / (sr * 8.5))):
+            pack["chunks"].append(prepare(piece))
+            pack["index"].append(i)
+        if len(raw) >= 3 * sr:
+            for off in range(0, len(raw) - win + 1, sr // 2):
+                w = raw[off:off+win]
+                pack["windows"].append(prepare(w))
+                pack["wi"].append(i)
+                pack["rms"].append(np.sqrt(np.mean(w*w)))
+    for i, iv in enumerate(song_intervals or []):
+        if iv.get("kind") == "instrumental":
+            continue
+        for a, b in sample_song_interval_windows(float(iv["start_sec"]), float(iv["end_sec"])):
+            _, seg = _slice_mono(mono, sr, a, b, min_dur=1.4)
+            if len(seg) >= .4 * sr:
+                pack["songs"].append(prepare(seg))
+                pack["si"].append(i)
+    return pack
+
+
+def _extract_features(pack, engine_kind, engine, batch_size, sr, dim):
+    np = _require_numpy()
+    from .voiceprint_guard import normalize
+
+    def embed(chunks):
+        if not chunks:
+            return np.zeros((0, dim), np.float32)
+        if engine_kind == "onnx_gpu":
+            return engine.compute_batch_from_fbanks(chunks, batch_size=batch_size)
+        output = np.zeros((len(chunks), dim), np.float32)
+        for i, piece in enumerate(chunks):
+            emb = _compute_embedding(engine, piece, sr)
+            if emb is not None:
+                output[i] = emb
+        return output
+
+    x = np.zeros((len(pack["p90"]), dim), np.float32)
+    np.add.at(x, np.asarray(pack["index"], dtype=int), embed(pack["chunks"]))
+    # 首判和重判从完全相同的 FP16 输入恢复。保留滑窗向量，允许更换静态模板。
+    features = {
+        "X_fp16": normalize(x).astype(np.float16),
+        "W_fp16": embed(pack["windows"]).astype(np.float16),
+        "wi": np.asarray(pack["wi"], dtype=np.int32),
+        "rms": np.asarray(pack["rms"], dtype=np.float32),
+        "p90": np.asarray(pack["p90"], dtype=np.float32),
+    }
+    return features, embed(pack["songs"])
+
+
+def _file_sha(path):
+    with Path(path).open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def _cache_path(bvid, page):
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", bvid):
+        raise ValueError("无效的声纹缓存标识")
+    root = Path(os.getenv("ZJ_SV_CACHE_DIR") or PROJECT_ROOT / "data/cache/voiceprint" / FEATURE_VERSION)
+    return root / f"{bvid}_p{int(page)}.npz"
+
+
+def _timeline(rows):
+    # 文本纠错及缓存库合入导致的 id 重排不改变音频。始终按时间顺序映射到当前库 id。
+    times = [(r["start_sec"], r["end_sec"]) for r in rows]
+    return hashlib.sha1(json.dumps(times, separators=(",", ":")).encode()).hexdigest()
+
+
+def _write_cache(path, rows, features, model_sha):
+    np = _require_numpy()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        data = Path(tmp) / path.name
+        np.savez(data, **features)
+        info = {
+            "feature_version": FEATURE_VERSION, "model_sha": model_sha, "npz_sha": _file_sha(data),
+            "subtitle_digest": _timeline(rows), "sub_ids": [r["id"] for r in rows],
+            "arrays": {k: list(arr.shape) for k, arr in features.items()},
+        }
+        data.with_suffix(".json").write_text(json.dumps(info), encoding="utf8")
+        data.replace(path)
+        data.with_suffix(".json").replace(path.with_suffix(".json"))
+
+
+class VoiceprintCacheMiss(ValueError):
+    """缓存缺失、过期或损坏，不能直接重判。"""
+
+
+def _read_cache(path, rows, model_sha, dim):
+    np = _require_numpy()
+    try:
+        info = json.loads(path.with_suffix(".json").read_text(encoding="utf8"))
+        if (info["feature_version"] != FEATURE_VERSION or info["subtitle_digest"] != _timeline(rows)
+                or len(info["sub_ids"]) != len(rows) or info["model_sha"] != model_sha):
+            raise ValueError("版本、模型或字幕时间轴不匹配")
+        with path.open("rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != info["npz_sha"]:
+                raise ValueError("向量文件校验失败")
+            f.seek(0)
+            with np.load(f, allow_pickle=False) as archive:
+                data = {k: archive[k] for k in ("X_fp16", "W_fp16", "wi", "rms", "p90")}
+        n, w = len(rows), len(data["wi"])
+        if (data["X_fp16"].shape != (n, dim) or data["W_fp16"].shape != (w, dim)
+                or data["p90"].shape != (n,) or data["rms"].shape != (w,) or data["wi"].shape != (w,)
+                or (data["wi"] < 0).any() or (data["wi"] >= n).any()
+                or not all(np.isfinite(a).all() for a in data.values())):
+            raise ValueError("缓存数组无效")
+        return data
+    except (OSError, ValueError, KeyError, TypeError, EOFError, BadZipFile) as exc:
+        raise VoiceprintCacheMiss(f"声纹缓存不可用: {exc}") from exc
+
+
+def _revision_time():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _metadata(raw):
+    meta = json.loads(raw or "{}") if isinstance(raw, str) else dict(raw or {})
+    if not isinstance(meta, dict):
+        raise ValueError("分 P extra_meta 格式错误")
+    return meta
+
+
+def _part_rows(conn, bvid, page):
+    return conn.execute(
+        """SELECT id, start_sec, end_sec, speaker_locked, speaker_label, speaker_sim, speaker_name
+             FROM subtitles WHERE bvid=? AND page=? ORDER BY start_sec, id""", (bvid, page)
+    ).fetchall()
+
+
+def _save_decisions(db, conn, bvid, page, rows, features, names, mat, owners, thrs, song_updates=None):
+    from .voiceprint_guard import decide
+    np = _require_numpy()
+    vid = db.get_video(bvid, page, connection=conn)
+    meta = _metadata(vid["extra_meta"])
+    t = np.asarray([r["start_sec"] for r in rows])
+    end = np.asarray([r["end_sec"] for r in rows])
+    results, summary = decide(features, t, end, vid["up_name"], names, mat, owners, thrs,
+                              meta.get("voiceprint_override") or {})
+    meta["voiceprint"] = {**(meta.get("voiceprint") or {}), **summary, "feature_version": FEATURE_VERSION}
+    song_count = 0
+    for iv in meta.get("song_intervals") or []:
+        if isinstance(iv, dict) and song_updates:
+            key = (iv.get("start_sec"), iv.get("end_sec"), iv.get("kind", "song"))
+            if key in song_updates:
+                iv.update(song_updates[key])
+                song_count += 1
+    changes = []
+    counts, by_member = Counter(), Counter()
+    for row, result in zip(rows, results, strict=True):
+        old = (row["speaker_label"], row["speaker_sim"], row["speaker_name"])
+        if row["speaker_locked"]:
+            result = old
+        elif old != result:
+            changes.append((row["id"], *result))
+        counts[result[0]] += 1
+        if result[2]:
+            by_member[result[2]] += 1
+    db.update_part_voiceprint_scores(bvid, page, changes, connection=conn,
+                                     extra_meta_json=json.dumps(meta, ensure_ascii=False, separators=(",", ":")))
+    scene = refresh_part_group_scene_tag(db, bvid, page, connection=conn)
+    # 场景刷新使用秒级时间戳。快速覆盖/撤销需在同一秒内仍能触发差量。
+    conn.execute("UPDATE videos SET updated_at=? WHERE bvid=? AND page=?", (_revision_time(), bvid, page))
+    return {
+        "bvid": bvid, "page": page, "up_name": vid["up_name"], "total": len(rows), "changed": len(changes),
+        **{k: counts[k] for k in VALID_SPEAKER_LABELS}, "by_member": dict(by_member),
+        "scene_type": scene["scene_type"], "song_intervals_scored": song_count, "voiceprint": summary,
+    }
+
+
+def _resolve_model_path(model_path: Optional[Path] = None) -> Path:
+    env_override = os.getenv("ZJ_SV_MODEL_PATH", "").strip()
+    if env_override:
+        p = Path(env_override)
+        if p.exists():
+            return p
+    return Path(model_path) if model_path is not None else DEFAULT_MODEL_PATH
+
+
+def rescore_part_from_cache(db, bvid, page, *, voiceprints_path=DEFAULT_VOICEPRINTS_PATH,
+                            model_path=None, connection=None):
+    model_path = _resolve_model_path(model_path)
+    start = time.perf_counter()
+    vp = load_voiceprints(voiceprints_path)
+    names, mat, owners = build_member_prototype_matrix(vp["members"])
+    if not Path(model_path).is_file():
+        raise VoiceprintCacheMiss("缺少本地 CAM++ 模型，无法校验缓存")
+    with (nullcontext(connection) if connection is not None else db.session()) as conn:
+        if connection is None:
+            conn.execute("BEGIN IMMEDIATE")
+        rows = _part_rows(conn, bvid, page)
+        data = _read_cache(_cache_path(bvid, page), rows, _file_sha(model_path), mat.shape[1])
+        result = _save_decisions(db, conn, bvid, page, rows, data, names, mat, owners, vp["thresholds"])
+    result["elapsed_sec"] = round(time.perf_counter() - start, 4)
+    return result
+
+
+def _validate_override(rule, owner, *, interval=False):
+    names = load_voiceprints()["members"]
+    allowed = {"confirmed_members", "excluded_members", "disable_guest", "force_solo", "note"}
+    allowed.update({"start_sec", "end_sec"} if interval else {"intervals", "updated_at"})
+    if not isinstance(rule, dict) or set(rule) - allowed:
+        raise ValueError("声纹覆盖字段无效")
+    for key in ("confirmed_members", "excluded_members"):
+        values = rule.get(key, [])
+        if not isinstance(values, list) or any(not isinstance(m, str) or m not in names for m in values):
+            raise ValueError(f"{key} 必须是已注册成员列表")
+    confirmed = set(rule.get("confirmed_members", []))
+    excluded = set(rule.get("excluded_members", []))
+    if confirmed & excluded:
+        raise ValueError("确认和排除名单不能重叠")
+    if not isinstance(rule.get("note", ""), str):
+        raise ValueError("note 必须为文本")
+    for key in ("disable_guest", "force_solo"):
+        if key in rule and not isinstance(rule[key], bool):
+            raise ValueError(f"{key} 必须为布尔值")
+    if rule.get("force_solo") and (owner not in names or owner in excluded or confirmed - {owner}):
+        raise ValueError("强制单播与成员设置冲突")
+    if interval:
+        start, end = rule.get("start_sec"), rule.get("end_sec")
+        if (not all(type(x) in (float, int) and math.isfinite(x) for x in (start, end))
+                or not 0 <= start < end):
+            raise ValueError("覆盖区间须满足 0 <= start_sec < end_sec")
+    else:
+        if not isinstance(rule.get("intervals", []), list):
+            raise ValueError("intervals 必须为区间列表")
+        for item in rule.get("intervals", []):
+            _validate_override(item, owner, interval=True)
+
+
+def get_voiceprint_override(db, bvid, page):
+    vid = db.get_video(bvid, page)
+    if not vid:
+        raise LookupError("分 P 不存在")
+    return _metadata(vid["extra_meta"]).get("voiceprint_override")
+
+
+def set_voiceprint_override(db, bvid, page, rule=None, *, clear=False, rescore=False):
+    """整体替换/撤销人工规则。缓存缺失仍保存规则，重判异常则整笔回滚。"""
+    with db.session() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        vid = db.get_video(bvid, page, connection=conn)
+        if not vid:
+            raise LookupError("分 P 不存在")
+        meta = _metadata(vid["extra_meta"])
+        now = _revision_time()
+        if clear:
+            meta.pop("voiceprint_override", None)
+        else:
+            _validate_override(rule, vid["up_name"])
+            meta["voiceprint_override"] = {**rule, "updated_at": now}
+        conn.execute("UPDATE videos SET extra_meta=?, updated_at=? WHERE bvid=? AND page=?",
+                     (json.dumps(meta, ensure_ascii=False), now, bvid, page))
+        result = {"bvid": bvid, "page": page, "voiceprint_override": meta.get("voiceprint_override"),
+                  "rescored": False}
+        if rescore:
+            try:
+                result["rescore"] = rescore_part_from_cache(db, bvid, page, connection=conn)
+                result["rescored"] = True
+            except VoiceprintCacheMiss as exc:
+                result["cache_miss"] = str(exc)
+        return result
 
 
 def _score_prefetched_part(
@@ -980,307 +1299,51 @@ def _score_prefetched_part(
     elapsed_dl: float = 0.0,
     raw_extra_meta: Optional[Any] = None,
     progress_cb: Optional[ProgressCallback] = None,
+    write_cache: bool = True,
+    model_path: Path = DEFAULT_MODEL_PATH,
 ) -> Dict[str, Any]:
-    """执行单分 P 的批量声纹推理、三段式分类、可选 AST 歌曲区间声纹回填与原子落库."""
-    np = _require_numpy()
-    t_inf = time.perf_counter()
-    scored_items: List[Dict[str, Any]] = []
-    song_intervals = _parse_song_intervals_from_meta(raw_extra_meta)
-    song_sims_by_iv: Dict[int, List[List[float]]] = defaultdict(list)
-
-    if engine_kind == "onnx_gpu":
-        if precomputed_pack is None:
-            precomputed_pack = _prepare_part_fbanks(mono, sr, sub_rows, song_intervals=song_intervals)
-        whole_fbanks: List[Any] = precomputed_pack["whole_fbanks"]
-        whole_meta: List[Tuple[int, float, float]] = precomputed_pack["whole_meta"]
-        skip_meta: List[Tuple[int, float, float]] = precomputed_pack["skip_meta"]
-        win_fbanks: List[Any] = precomputed_pack["win_fbanks"]
-        win_owners: List[int] = precomputed_pack["win_owners"]
-        song_win_fbanks: List[Any] = precomputed_pack.get("song_win_fbanks") or []
-        song_win_owners: List[int] = precomputed_pack.get("song_win_owners") or []
-
-        whole_embs = engine.compute_batch_from_fbanks(whole_fbanks, batch_size=batch_size)
-        win_embs = (
-            engine.compute_batch_from_fbanks(win_fbanks, batch_size=batch_size)
-            if win_fbanks
-            else np.zeros((0, 192), dtype=np.float32)
-        )
-        song_win_embs = (
-            engine.compute_batch_from_fbanks(song_win_fbanks, batch_size=batch_size)
-            if song_win_fbanks
-            else np.zeros((0, 192), dtype=np.float32)
-        )
-
-        # 向量化四成员（含多原型子模板 max 归约）点积
-        eff_owners = proto_member_idx if proto_member_idx is not None else list(range(len(member_names)))
-        whole_sims = (
-            reduce_prototype_sims(whole_embs @ vp_mat.T, eff_owners, len(member_names))
-            if len(whole_embs)
-            else np.zeros((0, len(member_names)), dtype=np.float32)
-        )
-        win_sims = (
-            reduce_prototype_sims(win_embs @ vp_mat.T, eff_owners, len(member_names))
-            if len(win_embs)
-            else np.zeros((0, len(member_names)), dtype=np.float32)
-        )
-        if len(song_win_embs):
-            song_win_sims = reduce_prototype_sims(song_win_embs @ vp_mat.T, eff_owners, len(member_names))
-            for iv_idx, sim_row in zip(song_win_owners, song_win_sims.tolist()):
-                song_sims_by_iv[int(iv_idx)].append([float(v) for v in sim_row])
-
-        # 聚合每个整句的滑窗峰值
-        peak_by_owner: Dict[int, Tuple[float, str]] = {}
-        if len(win_sims):
-            w_best_idxs = np.argmax(win_sims, axis=1)
-            w_best_vals = win_sims[np.arange(len(win_sims)), w_best_idxs]
-            for owner_idx, val, m_idx in zip(win_owners, w_best_vals.tolist(), w_best_idxs.tolist()):
-                prev = peak_by_owner.get(owner_idx)
-                if prev is None or val > prev[0]:
-                    peak_by_owner[owner_idx] = (val, member_names[m_idx])
-
-        item_by_sid: Dict[int, Dict[str, Any]] = {}
-        for pos, (sid, s, e) in enumerate(whole_meta):
-            sims_row = whole_sims[pos]
-            best_idx = int(np.argmax(sims_row))
-            sim_mean = float(sims_row[best_idx])
-            best_member = member_names[best_idx]
-            member_sims_map = {member_names[j]: float(sims_row[j]) for j in range(len(member_names))}
-            sim_peak = sim_mean
-            peak_member = best_member
-            pk = peak_by_owner.get(pos)
-            if pk is not None and pk[0] > sim_peak:
-                sim_peak, peak_member = pk
-            item_by_sid[sid] = {
-                "id": sid,
-                "start_sec": s,
-                "end_sec": e,
-                "sim_mean": round(sim_mean, 4),
-                "sim_peak": round(sim_peak, 4),
-                "best_member": best_member,
-                "peak_member": peak_member,
-                "member_sims": member_sims_map,
-                "skip": False,
-            }
-        for sid, s, e in skip_meta:
-            item_by_sid[sid] = {
-                "id": sid,
-                "start_sec": s,
-                "end_sec": e,
-                "sim_mean": 0.0,
-                "sim_peak": 0.0,
-                "best_member": "",
-                "peak_member": "",
-                "skip": True,
-            }
-        scored_items = [item_by_sid[int(r["id"])] for r in sub_rows]
-    else:
-        win_n = int(1.5 * sr)
-        hop_n = int(0.5 * sr)
-        for r in sub_rows:
-            sid = int(r["id"])
-            s = float(r["start_sec"])
-            e = float(r["end_sec"])
-            raw_seg, emb_seg = _slice_mono(mono, sr, s, e, min_dur=1.4)
-            emb = _compute_embedding(engine, emb_seg, sr) if len(emb_seg) > 0 else None
-            if emb is None:
-                scored_items.append(
-                    {
-                        "id": sid,
-                        "start_sec": s,
-                        "end_sec": e,
-                        "sim_mean": 0.0,
-                        "sim_peak": 0.0,
-                        "best_member": "",
-                        "peak_member": "",
-                        "skip": True,
-                    }
-                )
-                continue
-            eff_owners = proto_member_idx if proto_member_idx is not None else list(range(len(member_names)))
-            sims_all = reduce_prototype_sims(emb @ vp_mat.T, eff_owners, len(member_names))
-            best_idx = int(np.argmax(sims_all))
-            sim_mean = float(sims_all[best_idx])
-            best_member = member_names[best_idx]
-            member_sims_map = {member_names[j]: float(sims_all[j]) for j in range(len(member_names))}
-            sim_peak = sim_mean
-            peak_member = best_member
-            dur = e - s
-            if dur >= 2.0 and len(raw_seg) >= win_n:
-                for off in range(0, len(raw_seg) - win_n + 1, hop_n):
-                    w_emb = _compute_embedding(engine, raw_seg[off : off + win_n], sr)
-                    if w_emb is not None:
-                        w_sims = reduce_prototype_sims(w_emb @ vp_mat.T, eff_owners, len(member_names))
-                        w_idx = int(np.argmax(w_sims))
-                        w_val = float(w_sims[w_idx])
-                        if w_val > sim_peak:
-                            sim_peak = w_val
-                            peak_member = member_names[w_idx]
-            scored_items.append(
-                {
-                    "id": sid,
-                    "start_sec": s,
-                    "end_sec": e,
-                    "sim_mean": round(sim_mean, 4),
-                    "sim_peak": round(sim_peak, 4),
-                    "best_member": best_member,
-                    "peak_member": peak_member,
-                    "member_sims": member_sims_map,
-                    "skip": False,
-                }
-            )
-        if song_intervals and mono is not None:
-            eff_owners = proto_member_idx if proto_member_idx is not None else list(range(len(member_names)))
-            for iv_idx, iv in enumerate(song_intervals):
-                if str(iv.get("kind") or "song") == "instrumental":
-                    continue
-                for w0, w1 in sample_song_interval_windows(float(iv["start_sec"]), float(iv["end_sec"])):
-                    _, seg = _slice_mono(mono, sr, w0, w1, min_dur=1.4)
-                    w_emb = _compute_embedding(engine, seg, sr) if len(seg) > 0 else None
-                    if w_emb is not None:
-                        w_sims = reduce_prototype_sims(w_emb @ vp_mat.T, eff_owners, len(member_names))
-                        song_sims_by_iv[iv_idx].append([float(v) for v in w_sims.tolist()])
-
-    valid_items = [x for x in scored_items if not x["skip"]]
-    classify_utterance_scores(
-        valid_items,
-        host_thr=float(thrs.get("host_thr", DEFAULT_THRESHOLDS["host_thr"])),
-        peak_thr=float(thrs.get("peak_thr", DEFAULT_THRESHOLDS["peak_thr"])),
-        smooth_floor=float(thrs.get("smooth_floor", DEFAULT_THRESHOLDS["smooth_floor"])),
-        strong_neighbor=float(thrs.get("strong_neighbor", DEFAULT_THRESHOLDS["strong_neighbor"])),
-        neighbor_gap=float(thrs.get("neighbor_gap", DEFAULT_THRESHOLDS["neighbor_gap"])),
-        per_member_thresholds=thrs.get("per_member") if isinstance(thrs.get("per_member"), dict) else None,
+    start = time.perf_counter()
+    intervals = _parse_song_intervals_from_meta(raw_extra_meta) or []
+    pack = precomputed_pack or _prepare_part_fbanks(
+        mono, sr, sub_rows, song_intervals=intervals, cpu=engine_kind != "onnx_gpu"
     )
-
-    updates: List[Tuple[int, str, Optional[float], str]] = []
-    n_host = 0
-    n_mixed = 0
-    n_ext = 0
-    by_member: Dict[str, int] = {}
-    for it in scored_items:
-        if it["skip"]:
-            updates.append((int(it["id"]), "unknown", None, ""))
-            continue
-        lbl = str(it["speaker_label"])
-        spk_name = str(it.get("speaker_name") or "")
-        if lbl == "host":
-            n_host += 1
-            if spk_name:
-                by_member[spk_name] = by_member.get(spk_name, 0) + 1
-        elif lbl == "mixed":
-            n_mixed += 1
-            if spk_name:
-                by_member[spk_name] = by_member.get(spk_name, 0) + 1
-        else:
-            n_ext += 1
-        sim_out = float(it["sim_peak"]) if lbl == "mixed" else float(it["sim_mean"])
-        updates.append((int(it["id"]), lbl, sim_out, spk_name))
-
-    merged_extra_meta_json: Optional[str] = None
-    song_intervals_scored = 0
-    if song_intervals is not None and song_sims_by_iv:
-        from .song_filter import merge_song_intervals_into_extra_meta
-
-        updated_intervals: List[Dict[str, Any]] = []
-        for iv_idx, iv in enumerate(song_intervals):
-            iv_copy = dict(iv)
-            sims_for_iv = song_sims_by_iv.get(iv_idx)
-            if sims_for_iv:
-                iv_copy.update(summarize_song_interval_voiceprint(sims_for_iv, member_names, thrs))
-                song_intervals_scored += 1
-            updated_intervals.append(iv_copy)
-        merged_extra_meta_json = merge_song_intervals_into_extra_meta(raw_extra_meta, updated_intervals)
-
-    db.update_part_voiceprint_scores(
-        bvid,
-        page,
-        updates,
-        status="done",
-        extra_meta_json=merged_extra_meta_json,
-    )
-    scene_res = refresh_part_group_scene_tag(db, bvid, page)
-    scene_tag = str(scene_res.get("scene_type") or "unknown") if scene_res else "unknown"
-    elapsed_inf = round(time.perf_counter() - t_inf, 2)
+    if "whole_fbanks" in pack:
+        # 兼容旧预取调用者。旧包无 RMS，不把低分窗当外部语音，也不复用为 v2 缓存。
+        positions = {r["id"]: i for i, r in enumerate(sub_rows)}
+        index = [positions[item[0]] for item in pack["whole_meta"]]
+        pack = {
+            "chunks": pack["whole_fbanks"], "index": index, "windows": pack["win_fbanks"],
+            "wi": [index[i] for i in pack["win_owners"]], "rms": [0.] * len(pack["win_owners"]),
+            "p90": [0.] * len(sub_rows), "songs": pack.get("song_win_fbanks", []),
+            "si": pack.get("song_win_owners", []),
+        }
+        write_cache = False
+    features, songs = _extract_features(pack, engine_kind, engine, batch_size, sr, vp_mat.shape[1])
+    owners = proto_member_idx if proto_member_idx is not None else list(range(len(member_names)))
+    song_updates = {}
+    if len(songs):
+        by_interval = defaultdict(list)
+        scores = reduce_prototype_sims(songs @ vp_mat.T, owners, len(member_names))
+        for idx, vec, score in zip(pack["si"], songs, scores):
+            if vec.any():
+                by_interval[idx].append(score.tolist())
+        for idx, values in by_interval.items():
+            iv = intervals[idx]
+            key = (iv["start_sec"], iv["end_sec"], iv.get("kind", "song"))
+            song_updates[key] = summarize_song_interval_voiceprint(values, member_names, thrs)
+    if write_cache:
+        _write_cache(_cache_path(bvid, page), sub_rows, features, _file_sha(model_path))
+    with db.session() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = _part_rows(conn, bvid, page)
+        if _timeline(rows) != _timeline(sub_rows):
+            raise ValueError("推理期间字幕时间轴变化，请重新打分")
+        result = _save_decisions(db, conn, bvid, page, rows, features, member_names, vp_mat, owners,
+                                 thrs, song_updates)
+    result["elapsed_sec"] = round(elapsed_dl + time.perf_counter() - start, 2)
     if progress_cb:
-        m_str = ", ".join(f"{k}={v}" for k, v in sorted(by_member.items(), key=lambda kv: kv[1], reverse=True))
-        song_sv_str = f", 歌曲声纹 {song_intervals_scored} 段" if song_intervals_scored else ""
-        scene_str = ", 团播" if scene_tag == "group" else ""
-        progress_cb(
-            f"[OK] {up_name} {bvid} P{page}: host={n_host}, mixed={n_mixed}, external={n_ext} "
-            f"({m_str or '无成员命中'}{song_sv_str}{scene_str} | 共 {len(sub_rows)} 条, 预取 {elapsed_dl:.1f}s, 推理+落库 {elapsed_inf:.2f}s)"
-        )
-    return {
-        "bvid": bvid,
-        "page": page,
-        "up_name": up_name,
-        "total": len(sub_rows),
-        "host": n_host,
-        "mixed": n_mixed,
-        "external": n_ext,
-        "by_member": by_member,
-        "scene_type": scene_tag,
-        "song_intervals_scored": song_intervals_scored,
-        "elapsed_sec": round(elapsed_dl + elapsed_inf, 2),
-    }
-
-
-def _prepare_part_fbanks(
-    mono: Any,
-    sr: int,
-    sub_rows: Sequence[Any],
-    *,
-    song_intervals: Optional[Sequence[Dict[str, Any]]] = None,
-) -> Dict[str, Any]:
-    """在预取线程中并行提取单分 P 全部字幕、滑窗与可选 AST 歌曲区间的 Kaldi 80 维 Fbank，随即释放大音频数组."""
-    win_n = int(1.5 * sr)
-    hop_n = int(0.5 * sr)
-    whole_fbanks: List[Any] = []
-    whole_meta: List[Tuple[int, float, float]] = []
-    skip_meta: List[Tuple[int, float, float]] = []
-    win_fbanks: List[Any] = []
-    win_owners: List[int] = []
-    song_win_fbanks: List[Any] = []
-    song_win_owners: List[int] = []
-
-    for r in sub_rows:
-        sid = int(r["id"])
-        s = float(r["start_sec"])
-        e = float(r["end_sec"])
-        raw_seg, emb_seg = _slice_mono(mono, sr, s, e, min_dur=1.4)
-        feat = _extract_kaldi_fbank(emb_seg, sr=sr) if len(emb_seg) > 0 else None
-        if feat is None:
-            skip_meta.append((sid, s, e))
-            continue
-        owner_pos = len(whole_fbanks)
-        whole_fbanks.append(feat)
-        whole_meta.append((sid, s, e))
-        dur = e - s
-        if dur >= 2.0 and len(raw_seg) >= win_n:
-            for off in range(0, len(raw_seg) - win_n + 1, hop_n):
-                wf = _extract_kaldi_fbank(raw_seg[off : off + win_n], sr=sr)
-                if wf is not None:
-                    win_fbanks.append(wf)
-                    win_owners.append(owner_pos)
-
-    if song_intervals:
-        for iv_idx, iv in enumerate(song_intervals):
-            if str(iv.get("kind") or "song") == "instrumental":
-                continue
-            for w0, w1 in sample_song_interval_windows(float(iv["start_sec"]), float(iv["end_sec"])):
-                _, seg = _slice_mono(mono, sr, w0, w1, min_dur=1.4)
-                sf = _extract_kaldi_fbank(seg, sr=sr) if len(seg) > 0 else None
-                if sf is not None:
-                    song_win_fbanks.append(sf)
-                    song_win_owners.append(iv_idx)
-
-    return {
-        "whole_fbanks": whole_fbanks,
-        "whole_meta": whole_meta,
-        "skip_meta": skip_meta,
-        "win_fbanks": win_fbanks,
-        "win_owners": win_owners,
-        "song_win_fbanks": song_win_fbanks,
-        "song_win_owners": song_win_owners,
-    }
+        progress_cb(f"[OK] {up_name} {bvid} P{page}: " + json.dumps(result, ensure_ascii=False))
+    return result
 
 
 def _load_part_mono_audio(
@@ -1341,9 +1404,10 @@ def score_video_part(
     batch_size: int = 64,
     keep_audio: bool = False,
     progress_cb: Optional[ProgressCallback] = None,
+    model_path: Path = DEFAULT_MODEL_PATH,
+    write_cache: bool = True,
 ) -> Dict[str, Any]:
     """对单个分 P 的所有字幕执行四成员 CAM++ 声纹打分并写回 SQLite."""
-    np = _require_numpy()
     vid = db.get_video(bvid, page)
     if not vid:
         raise ValueError(f"数据库中未找到视频记录: {bvid} P{page}")
@@ -1403,6 +1467,8 @@ def score_video_part(
         sr=sr,
         elapsed_dl=elapsed_dl,
         raw_extra_meta=vid.get("extra_meta"),
+        model_path=model_path,
+        write_cache=write_cache,
         progress_cb=progress_cb,
     )
 
@@ -1416,6 +1482,7 @@ def run_voiceprint_scoring(
     up_name: Optional[str] = None,
     re_only: bool = False,
     force: bool = False,
+    upgrade_v2: bool = False,
     limit: Optional[int] = 10,
     voiceprints_path: Path = DEFAULT_VOICEPRINTS_PATH,
     model_path: Path = DEFAULT_MODEL_PATH,
@@ -1426,10 +1493,11 @@ def run_voiceprint_scoring(
     shard_total: int = 1,
     num_threads: int = 4,
     keep_audio: bool = False,
+    use_cache: bool = False,
+    write_cache: bool = True,
     progress_cb: Optional[ProgressCallback] = None,
 ) -> VoiceprintScoreSummary:
     """批量对指定视频分 P 执行离线四成员声纹打分（支持 GPU 批量推理、多路预取与随时 Ctrl+C 断点续跑）."""
-    np = _require_numpy()
     t_all = time.perf_counter()
     summary = VoiceprintScoreSummary()
     resolved_up = cfg.resolve_up_name(raw_name=up_name) if up_name else None
@@ -1439,7 +1507,8 @@ def run_voiceprint_scoring(
         page=page,
         up_name=resolved_up,
         re_only=re_only,
-        force=force,
+        force=force or (use_cache and bool(bvid)),
+        upgrade_v2=upgrade_v2,
         limit=limit,
     )
     if shard_total > 1:
@@ -1458,6 +1527,41 @@ def run_voiceprint_scoring(
 
     member_names, vp_mat, proto_member_idx = build_member_prototype_matrix(members_vp)
     thrs = vp_data.get("thresholds") or DEFAULT_THRESHOLDS
+
+    def record(res):
+        summary.parts_scored += 1
+        summary.lines_total += res["total"]
+        summary.lines_host += res["host"]
+        summary.lines_mixed += res["mixed"]
+        summary.lines_external += res["external"]
+        summary.lines_unknown += res["unknown"]
+
+    pause_flag = PROJECT_ROOT / "data" / "tmp_asr" / "PAUSE_SV"
+    pause_flag.unlink(missing_ok=True)
+    if use_cache:
+        pending = []
+        for target in targets:
+            if pause_flag.exists():
+                pause_flag.unlink(missing_ok=True)
+                summary.elapsed_sec = round(time.perf_counter() - t_all, 2)
+                if progress_cb:
+                    progress_cb(f"[PAUSED] 已完成 {summary.parts_scored} 个分 P 缓存重判")
+                return summary
+            try:
+                res = rescore_part_from_cache(db, target["bvid"], target["page"],
+                                              voiceprints_path=voiceprints_path, model_path=model_path)
+            except VoiceprintCacheMiss as exc:
+                pending.append(target)
+                if progress_cb:
+                    progress_cb(f"{exc}，改用音频")
+            else:
+                record(res)
+                if progress_cb:
+                    progress_cb("[CACHE] " + json.dumps(res, ensure_ascii=False))
+        targets = pending
+        if not targets:
+            summary.elapsed_sec = round(time.perf_counter() - t_all, 2)
+            return summary
 
     model_file = ensure_campplus_model(model_path, progress_cb=progress_cb)
     engine_kind, engine = _create_sv_engine(
@@ -1586,8 +1690,6 @@ def run_voiceprint_scoring(
     for th in threads:
         th.start()
 
-    pause_flag = PROJECT_ROOT / "data" / "tmp_asr" / "PAUSE_SV"
-    pause_flag.unlink(missing_ok=True)
     try:
         while True:
             if pause_flag.exists():
@@ -1627,17 +1729,15 @@ def run_voiceprint_scoring(
                 thrs=thrs,
                 batch_size=batch_size,
                 precomputed_pack=msg["pack"],
+                write_cache=write_cache,
+                model_path=model_file,
                 mono=msg["mono"],
                 sr=msg["sr"],
                 elapsed_dl=msg["elapsed_dl"],
                 raw_extra_meta=msg.get("extra_meta"),
                 progress_cb=lambda line, i=msg["idx"]: progress_cb(f"[{i}/{len(targets)}] {line}") if progress_cb else None,
             )
-            summary.parts_scored += 1
-            summary.lines_total += int(res["total"])
-            summary.lines_host += int(res["host"])
-            summary.lines_mixed += int(res["mixed"])
-            summary.lines_external += int(res["external"])
+            record(res)
     except KeyboardInterrupt:
         stop_event.set()
         if progress_cb:
@@ -1818,9 +1918,10 @@ def refresh_part_group_scene_tag(
     page: int,
     *,
     force_locked: bool = False,
+    connection: Any = None,
 ) -> Optional[Dict[str, Any]]:
     """对单个已完成声纹打分的分 P 即时重算单播/团播标签并落库（自动跳过 scene_locked=1）."""
-    vid = db.get_video(bvid, page)
+    vid = db.get_video(bvid, page, connection=connection)
     if not vid:
         return None
     if int(vid.get("scene_locked") or 0) == 1 and not force_locked:
@@ -1830,7 +1931,7 @@ def refresh_part_group_scene_tag(
             "scene_type": str(vid.get("scene_type") or "unknown"),
             "skipped_locked": True,
         }
-    with db.session() as conn:
+    with (nullcontext(connection) if connection is not None else db.session()) as conn:
         rows = conn.execute(
             """
             SELECT start_sec, speaker_label, speaker_name, speaker_sim
@@ -1865,6 +1966,7 @@ def refresh_part_group_scene_tag(
         confidence=float(res["confidence"]),
         reason=reason_payload,
         force_locked=force_locked,
+        connection=connection,
     )
     return {"bvid": bvid, "page": int(page), **res}
 

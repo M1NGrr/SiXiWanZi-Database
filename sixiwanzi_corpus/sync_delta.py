@@ -144,9 +144,75 @@ def _is_part_changed(local_entry: Dict[str, Any], remote_entry: Dict[str, Any] |
     for field in ("line_count", "subtitle_status", "scene_type", "is_visible", "voiceprint_status"):
         if local_entry.get(field) != remote_entry.get(field):
             return True
-    if str(local_entry.get("updated_at") or "") > str(remote_entry.get("updated_at") or ""):
+    local_ts = str(local_entry.get("updated_at") or "")
+    remote_ts = str(remote_entry.get("updated_at") or "")
+    # 旧写入器只存整秒。相同秒内两端精度不一时无法排序，保守同步一次。
+    if local_ts[:19] == remote_ts[:19] and ("." in local_ts) != ("." in remote_ts):
         return True
-    return False
+    return local_ts > remote_ts
+
+
+VOICEPRINT_COLS = ("bvid", "page", "voiceprint_status", "scene_type", "scene_confidence",
+                   "scene_reason", "scene_locked", "updated_at")
+VOICEPRINT_META = ("voiceprint", "voiceprint_override")
+
+
+def subtitle_digest(rows) -> str:
+    """有序三元组签名，不依赖两库自增 id。"""
+    triples = [(r["start_sec"], r["end_sec"], r["content"]) for r in rows]
+    return hashlib.sha1(json.dumps(triples, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def _apply_voiceprint_delta(db, parts):
+    applied = updated = 0
+    mismatches = []
+    with db.session() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        for item in parts:
+            video = item["video"]
+            key = (video["bvid"], int(video["page"]))
+            target = conn.execute(
+                "SELECT extra_meta, scene_locked, scene_type FROM videos WHERE bvid=? AND page=?", key
+            ).fetchone()
+            rows = conn.execute(
+                "SELECT id, start_sec, end_sec, content, speaker_locked FROM subtitles "
+                "WHERE bvid=? AND page=? ORDER BY start_sec, id", key
+            ).fetchall()
+            subs = item["subtitles"]
+            if (not target or len(rows) != len(subs) or subtitle_digest(rows) != item["subtitle_digest"]
+                    or any([r["start_sec"], r["end_sec"]] != sub[:2] for r, sub in zip(rows, subs))):
+                mismatches.append(_part_key(*key))
+                continue
+            params = []
+            for r, (_, _, label, sim, name, scene, locked) in zip(rows, subs):
+                if not r["speaker_locked"]:
+                    params.append((label, name, sim, target["scene_type"] if target["scene_locked"] else scene,
+                                   locked, r["id"]))
+            # trg_subtitles_au 只监听 content_fts，声纹 UPDATE 不触发 FTS5。
+            conn.executemany(
+                "UPDATE subtitles SET speaker_label=?, speaker_name=?, speaker_sim=?, scene_type=?, "
+                "speaker_locked=? WHERE id=? AND speaker_locked=0", params
+            )
+            meta = json.loads(target["extra_meta"] or "{}")
+            for k in VOICEPRINT_META:
+                meta.pop(k, None)
+                if k in video["extra_meta"]:
+                    meta[k] = video["extra_meta"][k]
+            if not target["scene_locked"]:
+                conn.execute(
+                    "UPDATE videos SET scene_type=?, scene_confidence=?, scene_reason=?, scene_locked=? "
+                    "WHERE bvid=? AND page=?",
+                    (video["scene_type"], video["scene_confidence"], video["scene_reason"], video["scene_locked"], *key)
+                )
+                conn.execute("UPDATE subtitles SET scene_type=? WHERE bvid=? AND page=? AND speaker_locked=1",
+                             (video["scene_type"], *key))
+            conn.execute("UPDATE videos SET voiceprint_status=?, extra_meta=?, updated_at=? WHERE bvid=? AND page=?",
+                         (video["voiceprint_status"], json.dumps(meta, ensure_ascii=False), video["updated_at"], *key))
+            updated += len(params)
+            applied += 1
+    return {"status": "ok", "mode": "voiceprint_only", "parts_applied": applied,
+            "subtitles_updated": updated, "subtitles_inserted": 0,
+            "parts_skipped_mismatch": len(mismatches), "mismatched_parts": mismatches}
 
 
 def export_delta(
@@ -155,6 +221,7 @@ def export_delta(
     out_path: str | Path,
     *,
     max_parts: int = 0,
+    voiceprint_only: bool = False,
 ) -> Dict[str, Any]:
     """对比本地库与云端清单，仅导出新增或有改动的分 P 及其字幕到 gzip JSON 补丁包.
 
@@ -163,7 +230,7 @@ def export_delta(
     local_manifest = build_manifest(db)
     local_sess_meta = local_manifest.get(_SESSIONS_META_KEY)
     remote_sess_meta = remote_manifest.get(_SESSIONS_META_KEY)
-    sessions_changed = bool(local_sess_meta and local_sess_meta != remote_sess_meta)
+    sessions_changed = not voiceprint_only and bool(local_sess_meta and local_sess_meta != remote_sess_meta)
 
     local_part_keys = {k: v for k, v in local_manifest.items() if not k.startswith("__")}
     remote_part_keys = {k: v for k, v in remote_manifest.items() if not k.startswith("__")}
@@ -192,6 +259,8 @@ def export_delta(
     if batch_keys:
         cols_sql = ", ".join(VIDEO_COLS)
         with db.session() as conn:
+            if voiceprint_only:
+                conn.execute("BEGIN")
             for bvid, page in batch_keys:
                 vrow = conn.execute(
                     f"SELECT {cols_sql} FROM videos WHERE bvid = ? AND page = ?",
@@ -210,6 +279,18 @@ def export_delta(
                     """,
                     (bvid, page),
                 ).fetchall()
+                if voiceprint_only:
+                    video = {k: vrow[k] for k in VOICEPRINT_COLS}
+                    meta = json.loads(vrow["extra_meta"] or "{}")
+                    video["extra_meta"] = {k: meta[k] for k in VOICEPRINT_META if k in meta}
+                    parts_payload.append({
+                        "video": video,
+                        "subtitle_digest": subtitle_digest(srows),
+                        "subtitles": [[r["start_sec"], r["end_sec"], r["speaker_label"], r["speaker_sim"],
+                                       r["speaker_name"], r["scene_type"], r["speaker_locked"]] for r in srows],
+                    })
+                    total_subtitles += len(srows)
+                    continue
                 subs_compact = [
                     [
                         round(float(s["start_sec"]), 2),
@@ -265,6 +346,8 @@ def export_delta(
         "subtitles_count": total_subtitles,
         "parts": parts_payload,
     }
+    if voiceprint_only:
+        payload["mode"] = "voiceprint_only"
     if sessions_sync_payload is not None:
         payload["sessions_sync"] = sessions_sync_payload
     raw_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -274,6 +357,7 @@ def export_delta(
     size_kb = round(out.stat().st_size / 1024.0, 2)
     return {
         "status": "ok",
+        **({"mode": "voiceprint_only"} if voiceprint_only else {}),
         "out_path": str(out),
         "local_parts": len(local_part_keys),
         "remote_parts": len(remote_part_keys),
@@ -305,6 +389,10 @@ def apply_delta(
         payload = json.loads(gz.read().decode("utf-8"))
 
     parts = payload.get("parts") or []
+    if payload.get("mode") == "voiceprint_only":
+        return _apply_voiceprint_delta(db, parts)
+    if payload.get("mode") is not None:
+        raise ValueError("未知差量补丁模式")
     parts_applied = 0
     subtitles_inserted = 0
 

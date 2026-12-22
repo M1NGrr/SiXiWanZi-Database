@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
@@ -178,8 +178,8 @@ class CorpusDB:
                 """
             )
 
-    def get_video(self, bvid: str, page: int = 1) -> Optional[Dict[str, Any]]:
-        with self.session() as conn:
+    def get_video(self, bvid: str, page: int = 1, *, connection: Optional[sqlite3.Connection] = None) -> Optional[Dict[str, Any]]:
+        with (nullcontext(connection) if connection is not None else self.session()) as conn:
             row = conn.execute(
                 "SELECT * FROM videos WHERE bvid = ? AND page = ?",
                 (bvid, page),
@@ -608,6 +608,7 @@ class CorpusDB:
         reason: str = "",
         locked: Optional[bool] = None,
         force_locked: bool = False,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> Dict[str, Any]:
         """更新单个分 P 或整部 BV 的单播/团播标签（同步 videos 与 subtitles.scene_type），默认保护 scene_locked=1."""
         norm_scene = (scene_type or "").strip().lower()
@@ -617,7 +618,7 @@ class CorpusDB:
         reason_text = str(reason or "")
         allow_override_locked = force_locked or (locked is not None)
 
-        with self.session() as conn:
+        with (nullcontext(connection) if connection is not None else self.session()) as conn:
             if page is None:
                 rows = conn.execute(
                     "SELECT page, scene_type, scene_locked FROM videos WHERE bvid = ? ORDER BY page ASC",
@@ -674,9 +675,10 @@ class CorpusDB:
         status: str = "done",
         overwrite_locked: bool = False,
         extra_meta_json: Optional[str] = None,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> int:
         """批量写回某个分 P 的声纹标签、匹配成员名与相似度，默认跳过已人工锁定的条目；可选同步更新 extra_meta."""
-        with self.session() as conn:
+        with (nullcontext(connection) if connection is not None else self.session()) as conn:
             affected = 0
             if scores:
                 params = []
@@ -1617,22 +1619,65 @@ class CorpusDB:
         up_name: Optional[str] = None,
         bvid: Optional[str] = None,
         page: Optional[int] = None,
-        sim_min: float = 0.40,
-        sim_max: float = 0.56,
+        speaker_label: Optional[str] = None,
+        speaker_name: Optional[str] = None,
+        speaker_mismatch: bool = False,
+        uncertain_only: bool = False,
+        sim_min: Optional[float] = None,
+        sim_max: Optional[float] = None,
+        q: Optional[str] = None,
+        fuzzy: bool = True,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        lock_filter: Optional[str] = None,
+        sort: Optional[str] = None,
         start_sec: Optional[float] = None,
         end_sec: Optional[float] = None,
         include_locked: bool = False,
         limit: int = 50,
         offset: int = 0,
     ) -> Dict[str, Any]:
-        """查询集中校对队列：支持声纹置信度灰色边界、含混音、高分无关音轨、按场次时间轴、已校对记录."""
+        """组合筛选可见字幕，兼容原有声纹队列及时间轴入口。"""
+        # normalizer 也使用 CorpusDB，延迟导入避免循环依赖。
+        from .normalizer import build_fuzzy_fts_query
+
+        eff_mode = (mode or "uncertain").strip().lower()
+        if eff_mode not in {"all", "uncertain", "mixed", "external", "timeline", "locked"}:
+            raise ValueError(f"不支持的审校模式: {mode!r}")
+        if eff_mode == "timeline" and not bvid:
+            raise ValueError("按时间轴顺序校对模式必须指定 BV 号")
+
         clauses: List[str] = ["s.is_visible = 1"]
         params: List[Any] = []
-        eff_mode = (mode or "uncertain").strip().lower()
+        keyword = (q or "").strip()
+        fts_expr, fuzzy_expanded = build_fuzzy_fts_query(keyword, fuzzy=fuzzy)
+        from_sql = "FROM subtitles s"
+        if fts_expr:
+            # 固定 FTS5 为外层，避免组合筛选时遍历字幕大表逐行 MATCH。
+            from_sql = "FROM subtitles_fts f CROSS JOIN subtitles s ON s.id = f.rowid"
+            clauses.append("subtitles_fts MATCH ?")
+            params.append(fts_expr)
+        elif keyword:
+            clauses.append("s.content LIKE ? ESCAPE '!'")
+            literal = keyword.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+            params.append(f"%{literal}%")
 
-        if up_name:
-            clauses.append("s.up_name = ?")
-            params.append(up_name.strip())
+        for column, raw in (("up_name", up_name), ("speaker_label", speaker_label), ("speaker_name", speaker_name)):
+            values = [v.strip() for v in (raw or "").split(",") if v.strip()]
+            if column == "speaker_label" and set(values) - {"host", "mixed", "external", "unknown"}:
+                raise ValueError("声音类型仅支持 host、mixed、external、unknown")
+            if values:
+                placeholders = ",".join("?" for _ in values)
+                clauses.append(f"s.{column} IN ({placeholders})")
+                params.extend(values)
+        if speaker_mismatch:
+            clauses.append("s.speaker_name != '' AND s.speaker_name != s.up_name")
+        if date_from:
+            clauses.append("s.pub_date >= ?")
+            params.append(date_from.strip())
+        if date_to:
+            clauses.append("s.pub_date <= ?")
+            params.append(date_to.strip())
         if bvid:
             clauses.append("s.bvid = ?")
             params.append(bvid.strip())
@@ -1646,33 +1691,60 @@ class CorpusDB:
             clauses.append("s.start_sec <= ?")
             params.append(float(end_sec))
 
-        if eff_mode == "uncertain":
+        if eff_mode in {"all", "uncertain", "mixed", "external"} and not include_locked:
+            clauses.append("s.speaker_locked = 0")
+        if eff_mode in {"mixed", "external"}:
+            clauses.append("s.speaker_label = ?")
+            params.append(eff_mode)
+        if eff_mode == "uncertain" or (eff_mode == "all" and uncertain_only):
             clauses.append(
-                "(s.speaker_label = 'mixed' OR (s.speaker_sim IS NOT NULL AND s.speaker_sim >= ? AND s.speaker_sim <= ?))"
+                "(s.speaker_label = 'mixed' OR (s.speaker_sim IS NOT NULL AND s.speaker_sim BETWEEN ? AND ?))"
             )
-            params.extend([float(sim_min), float(sim_max)])
-            if not include_locked:
-                clauses.append("s.speaker_locked = 0")
-            order_sql = "ORDER BY ABS(COALESCE(s.speaker_sim, 0.50) - 0.50) ASC, s.pub_date DESC, s.start_sec ASC"
-        elif eff_mode == "mixed":
-            clauses.append("s.speaker_label = 'mixed'")
-            if not include_locked:
-                clauses.append("s.speaker_locked = 0")
-            order_sql = "ORDER BY s.pub_date DESC, s.bvid DESC, s.page ASC, s.start_sec ASC"
-        elif eff_mode == "external":
-            clauses.append("s.speaker_label = 'external'")
-            if not include_locked:
-                clauses.append("s.speaker_locked = 0")
-            order_sql = "ORDER BY COALESCE(s.speaker_sim, -1.0) DESC, s.pub_date DESC, s.start_sec ASC"
-        elif eff_mode == "locked":
-            clauses.append("(s.speaker_locked = 1 OR s.content_locked = 1)")
-            order_sql = "ORDER BY s.pub_date DESC, s.bvid DESC, s.page ASC, s.start_sec ASC"
-        elif eff_mode == "timeline":
-            if not bvid:
-                raise ValueError("按时间轴顺序校对模式必须指定 BV 号")
-            order_sql = "ORDER BY s.page ASC, s.start_sec ASC, s.id ASC"
-        else:
-            raise ValueError(f"不支持的审校模式: {mode!r}")
+            params.extend([0.40 if sim_min is None else sim_min, 0.56 if sim_max is None else sim_max])
+        elif eff_mode in {"all", "locked"}:
+            if sim_min is not None:
+                clauses.append("s.speaker_sim >= ?")
+                params.append(sim_min)
+            if sim_max is not None:
+                clauses.append("s.speaker_sim <= ?")
+                params.append(sim_max)
+
+        if eff_mode == "locked" or lock_filter is not None:
+            locks = {
+                "any": "(s.content_locked = 1 OR s.speaker_locked = 1)",
+                "content": "s.content_locked = 1 AND s.speaker_locked = 0",
+                "speaker": "s.content_locked = 0 AND s.speaker_locked = 1",
+                "both": "s.content_locked = 1 AND s.speaker_locked = 1",
+            }
+            lock = lock_filter or "any"
+            if lock not in locks:
+                raise ValueError(f"不支持的锁定类型: {lock!r}")
+            clauses.append(locks[lock])
+
+        legacy_order = not sort or sort == "default"
+        if legacy_order:
+            sort = {"uncertain": "boundary", "external": "sim_desc", "timeline": "timeline"}.get(
+                eff_mode, "date_desc"
+            )
+        if sort == "relevance" and not fts_expr:
+            sort = "date_desc"
+        orders = {
+            "date_desc": "s.pub_date DESC, s.bvid DESC, s.page, s.start_sec",
+            "date_asc": "s.pub_date, s.bvid, s.page, s.start_sec",
+            "timeline": "s.bvid, s.page, s.start_sec",
+            "boundary": "ABS(s.speaker_sim - 0.50) ASC NULLS LAST, s.pub_date DESC, s.start_sec",
+            "sim_desc": "s.speaker_sim DESC NULLS LAST, s.pub_date DESC, s.start_sec",
+            "sim_asc": "s.speaker_sim ASC NULLS LAST, s.pub_date DESC, s.start_sec",
+            "relevance": "review_rank, s.pub_date DESC, s.start_sec",
+        }
+        if legacy_order and eff_mode == "uncertain":
+            orders["boundary"] = "ABS(COALESCE(s.speaker_sim, 0.50) - 0.50), s.pub_date DESC, s.start_sec"
+        if legacy_order and eff_mode == "external":
+            orders["sim_desc"] = "COALESCE(s.speaker_sim, -1.0) DESC, s.pub_date DESC, s.start_sec"
+        if sort not in orders:
+            raise ValueError(f"不支持的排序方式: {sort!r}")
+        order_sql = f"ORDER BY {orders[sort]}, s.id"
+        rank_sql = ", bm25(subtitles_fts) AS review_rank" if sort == "relevance" else ""
 
         where_sql = f"WHERE {' AND '.join(clauses)}"
         lim = max(1, min(200, int(limit)))
@@ -1680,27 +1752,35 @@ class CorpusDB:
 
         with self.session() as conn:
             total = int(
-                conn.execute(f"SELECT COUNT(*) FROM subtitles s {where_sql}", params).fetchone()[0]
+                conn.execute(f"SELECT COUNT(*) {from_sql} {where_sql}", params).fetchone()[0]
             )
+            # 先分页再关联标题，避免为大范围声纹筛选中的每一行查询视频表。
             rows = conn.execute(
                 f"""
+                WITH candidates AS (
+                    SELECT s.id{rank_sql}
+                    {from_sql}
+                    {where_sql}
+                    {order_sql}
+                    LIMIT ? OFFSET ?
+                )
                 SELECT s.id, s.up_name, s.bvid, s.page, s.pub_date,
                        s.start_sec, s.end_sec, s.content, s.source,
                        s.speaker_label, s.speaker_name, s.speaker_sim,
                        s.content_locked, s.speaker_locked,
                        COALESCE(v.title, '') AS title,
                        COALESCE(v.part_title, '') AS part_title
-                  FROM subtitles s
+                  FROM candidates c
+                  JOIN subtitles s ON s.id = c.id
                   LEFT JOIN videos v ON v.bvid = s.bvid AND v.page = s.page
-                {where_sql}
                 {order_sql}
-                 LIMIT ? OFFSET ?
                 """,
                 [*params, lim, off],
             ).fetchall()
 
         return {
             "mode": eff_mode,
+            "fuzzy_expanded": fuzzy_expanded,
             "total": total,
             "limit": lim,
             "offset": off,

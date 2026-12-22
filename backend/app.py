@@ -116,6 +116,10 @@ def create_app(
                     include_in_schema=False,
                 )
 
+        images_dir = FRONTEND_DIR / "images"
+        if images_dir.exists():
+            app.mount("/images", StaticFiles(directory=str(images_dir)), name="frontend_images")
+
         app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIR)), name="frontend_assets")
     else:
         @app.get("/", include_in_schema=False)

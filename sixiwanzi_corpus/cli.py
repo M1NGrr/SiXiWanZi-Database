@@ -40,6 +40,7 @@ from .voiceprint import (
     parse_time_to_sec,
     recompute_group_scene_tags,
     run_voiceprint_scoring,
+    set_voiceprint_override,
 )
 
 
@@ -429,7 +430,10 @@ def cmd_score_voiceprints(args: argparse.Namespace) -> int:
             page=args.page,
             up_name=args.up,
             re_only=args.re_only,
+            use_cache=args.from_cache,
+            write_cache=not args.no_cache,
             force=args.force,
+            upgrade_v2=args.upgrade_v2,
             limit=eff_limit,
             voiceprints_path=Path(args.voiceprints) if args.voiceprints else DEFAULT_VOICEPRINTS_PATH,
             model_path=Path(args.model) if args.model else DEFAULT_MODEL_PATH,
@@ -447,6 +451,23 @@ def cmd_score_voiceprints(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         print("\n[INTERRUPTED] 收到 Ctrl+C，已完成声纹打分的分 P 均已提交入库，下次重跑会自动跳过。")
         return 0
+
+
+def cmd_voiceprint_override(args: argparse.Namespace) -> int:
+    db = CorpusDB(load_config(db_path=args.db).db_path)
+    def members(values):
+        return [name.strip() for value in values for name in value.replace("，", ",").split(",") if name.strip()]
+
+    rule = {"confirmed_members": members(args.confirmed), "excluded_members": members(args.excluded),
+            "disable_guest": args.disable_guest, "intervals": args.intervals, "note": args.note}
+    if args.force_solo is not None:
+        rule["force_solo"] = args.force_solo
+    try:
+        _print_json(set_voiceprint_override(db, args.bvid, args.page, rule, clear=args.clear, rescore=args.rescore))
+    except (LookupError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    return 0
 
 
 def cmd_tag_group_streams(args: argparse.Namespace) -> int:
@@ -524,7 +545,7 @@ def cmd_export_delta(args: argparse.Namespace) -> int:
             raw = rm_path.read_text(encoding="utf-8").strip()
             if raw:
                 remote_manifest = json.loads(raw)
-    res = export_delta(db, remote_manifest, args.out, max_parts=args.max_parts)
+    res = export_delta(db, remote_manifest, args.out, max_parts=args.max_parts, voiceprint_only=args.voiceprint_only)
     _print_json(res)
     return 0
 
@@ -697,8 +718,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument(
         "--speaker-source",
         default=None,
-        choices=["all", "host", "host_verified", "external"],
-        help="按声音来源筛选（all/host/host_verified/external）",
+        choices=["all", "host", "host_verified", "external", "unknown"],
+        help="按声音来源筛选（all/host/host_verified/external/unknown）",
     )
     p_search.add_argument("--include-hidden", action="store_true", help="包含隐藏条目")
     p_search.add_argument("--limit", type=int, default=20, help="每页返回条数")
@@ -749,6 +770,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sv.add_argument("--re-only", action="store_true", help="仅处理标题含 Re/观影/一起看/电影/剧集 等特征的混合场次")
     p_sv.add_argument("--limit", type=int, default=10, help="本次最多处理分 P 数（默认 10，0=全部未打分分 P）")
     p_sv.add_argument("--force", action="store_true", help="强制重跑已打分的分 P")
+    p_sv.add_argument("--upgrade-v2", action="store_true", help="仅选中尚未升级到 Guard v2 的分 P（支持全库重跑断点续跑）")
     p_sv.add_argument("--voiceprints", default=None, help="声纹模板 JSON 路径")
     p_sv.add_argument("--model", default=None, help="自定义 CAM++ ONNX 模型路径")
     p_sv.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"], help="推理设备（默认 auto 优先 CUDA GPU）")
@@ -759,7 +781,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_sv.add_argument("--threads", type=int, default=4, help="ONNX CPU 线程数（默认 4）")
     p_sv.add_argument("--keep-audio", action="store_true", help="保留临时 WAV 文件（调试用）")
     p_sv.add_argument("--cookie", default=None, help="临时覆盖 B 站 Cookie")
+    cache_flags = p_sv.add_mutually_exclusive_group()
+    cache_flags.add_argument("--from-cache", action="store_true", help="优先读取本地 FP16 缓存，未命中时回退音频推理")
+    cache_flags.add_argument("--no-cache", action="store_true", help="本次不读写缓存")
     p_sv.set_defaults(func=cmd_score_voiceprints)
+
+    p_override = sub.add_parser("set-voiceprint-override", help="替换或撤销分 P 声纹覆盖规则")
+    p_override.add_argument("bvid")
+    p_override.add_argument("--page", type=int, required=True)
+    p_override.add_argument("--confirmed", nargs="+", default=[])
+    p_override.add_argument("--excluded", nargs="+", default=[])
+    p_override.add_argument("--disable-guest", action="store_true")
+    p_override.add_argument("--force-solo", action=argparse.BooleanOptionalAction)
+    p_override.add_argument("--intervals", type=json.loads, default=[], help="JSON 区间列表，起止单位为秒")
+    p_override.add_argument("--note", default="")
+    p_override.add_argument("--clear", action="store_true")
+    p_override.add_argument("--rescore", action="store_true", help="有效缓存存在时立即重判")
+    p_override.set_defaults(func=cmd_voiceprint_override)
 
     p_grp = sub.add_parser(
         "tag-group-streams",
@@ -823,6 +861,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_edelta.add_argument("--remote-manifest", required=True, help="从云端拉取的 manifest JSON 文件路径")
     p_edelta.add_argument("--out", required=True, help="输出增量补丁路径（.json.gz）")
     p_edelta.add_argument("--max-parts", type=int, default=0, help="单包最多导出分 P 数（0=不限，批量同步建议 200 防低配云主机 OOM）")
+    p_edelta.add_argument("--voiceprint-only", action="store_true", help="只导出声纹和场景，要求目标字幕一致")
     p_edelta.set_defaults(func=cmd_export_delta)
 
     p_adelta = sub.add_parser("apply-delta", help="在云端 SQLite WAL 模式下热应用增量补丁包（零停服）")

@@ -1,13 +1,13 @@
-"""基于 /admin 人工校对锁定样本（speaker_locked=1）的声纹阈值自动校准工具.
+r"""基于 /admin 人工校对锁定样本（speaker_locked=1）的声纹阈值自动校准工具.
 
 功能：
   1. 只读扫描数据库中已人工核验的声纹样本（speaker_locked=1 且 speaker_sim 非空）；
   2. 在 [0.40, 0.62] 区间内为每位成员网格搜索最优 F1 的独立 host_thr；
-  3. 样本充足（默认 >=20 条/人）且显式传 --apply 时，将结果写入 config/voiceprints.json 的 thresholds.per_member。
+  3. 样本充足（默认 >=20 条/人）且显式传 --apply --force-legacy 时，将结果写入 config/voiceprints.json 的 thresholds.per_member。
 
 用法：
   .\.venv\Scripts\python.exe scripts\calibrate_voiceprint.py
-  .\.venv\Scripts\python.exe scripts\calibrate_voiceprint.py --min-samples 20 --apply
+  .\.venv\Scripts\python.exe scripts\calibrate_voiceprint.py --min-samples 20 --apply --force-legacy
 """
 
 from __future__ import annotations
@@ -52,7 +52,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="利用人工校对样本自动校准四成员声纹阈值")
     parser.add_argument("--min-samples", type=int, default=20, help="每位成员触发校准的最低人工样本数")
     parser.add_argument("--apply", action="store_true", help="将校准出的独立阈值写入 config/voiceprints.json")
+    parser.add_argument("--force-legacy", action="store_true", help="仅用于旧版单标量校准")
     args = parser.parse_args()
+    if args.apply and not args.force_legacy:
+        parser.error("现役 v2 需使用完整四成员分数或向量缓存校准，禁止按单一 speaker_sim 写入。旧版需显式 --force-legacy")
 
     cfg = load_config()
     conn = sqlite3.connect(f"file:{cfg.db_path}?mode=ro", uri=True)

@@ -622,6 +622,107 @@ def test_voiceprint_classification_host_only_search_migration_and_sync(tmp_path:
     assert cloud_db.get_video("BV1RETEST0001", 1)["voiceprint_status"] == "done"
 
 
+@pytest.fixture
+def review_db(tmp_path: Path) -> CorpusDB:
+    from sixiwanzi_corpus.db import SubtitleRow, VideoRecord
+
+    db = CorpusDB(tmp_path / "review.db")
+    db.init_db()
+    stream = dict(up_name="恬豆", bvid="BV1AUDIT0001", page=1, pub_date="2026-11-26")
+    lines = [
+        (1, "四喜丸子来了", "host", "又一", 0.92),
+        (2, "四禧丸子来了", "mixed", "又一", 0.80),
+        (3, "四禧丸子", "host", "恬豆", 0.51),
+        (4, "另一位成员", "host", "梨安", 0.40),
+        (5, "进度 20%", "external", "", 0.56),
+        (6, "未识别", "unknown", "", None),
+        (7, "锁定的来源", "mixed", "又一", 0.49),
+        (8, "双锁", "host", "恬豆", 0.72),
+    ]
+    db.save_video_and_subtitles(
+        VideoRecord(**stream, subtitle_status="ok"),
+        [
+            SubtitleRow(
+                **stream, start_sec=start, end_sec=start + 0.5, content=text,
+                speaker_label=label, speaker_name=name, speaker_sim=sim,
+            )
+            for start, text, label, name, sim in lines
+        ],
+    )
+    other = dict(up_name="又一", bvid="BV1AUDIT0002", page=2, pub_date="2026-11-27")
+    db.save_video_and_subtitles(
+        VideoRecord(**other, subtitle_status="ok"),
+        [SubtitleRow(**other, start_sec=9, end_sec=10, content="四喜丸子", speaker_label="host",
+                     speaker_name="又一", speaker_sim=0.95)],
+    )
+    with db.session() as conn:
+        conn.execute("UPDATE subtitles SET content_locked = 1 WHERE start_sec IN (3, 8)")
+        conn.execute("UPDATE subtitles SET speaker_locked = 1 WHERE start_sec IN (7, 8)")
+    return db
+
+
+def test_review_stream_speaker_filters_and_legacy_queues(review_db: CorpusDB) -> None:
+    def starts(**filters: Any) -> list[float]:
+        options = {"mode": "all", "bvid": "BV1AUDIT0001", "sort": "timeline", **filters}
+        return [item["start_sec"] for item in review_db.list_review_candidates(**options)["items"]]
+
+    assert starts(speaker_name="又一") == [1, 2]
+    assert starts(speaker_name="又一", include_locked=True) == [1, 2, 7]
+    assert starts(speaker_mismatch=True) == [1, 2, 4]
+    assert starts(speaker_mismatch=True, speaker_name=" 又一, 梨安 ", speaker_label="host") == [1, 4]
+    assert starts(speaker_label="mixed,external") == [2, 5]
+    assert starts(speaker_label="unknown") == [6]
+    assert starts(sim_min=0.56) == [1, 2, 5]
+    assert starts(sim_max=0.51) == [3, 4]
+    assert starts(sim_min=0.40, sim_max=0.56) == [3, 4, 5]
+    assert starts(uncertain_only=True) == [2, 3, 4, 5]
+    assert starts(uncertain_only=True, sim_min=0, sim_max=0.41) == [2, 4]
+    assert starts(sort="boundary") == [3, 5, 4, 2, 1, 6]
+    assert starts(sort="sim_asc") == [4, 3, 5, 2, 1, 6]
+    assert starts(sort="sim_desc") == [1, 2, 5, 3, 4, 6]
+    assert starts(page=1, start_sec=2.5, end_sec=4) == [2, 3, 4]
+    assert starts(mode="mixed") == [2]
+    assert starts(mode="external") == [5]
+    assert starts(mode="timeline", sort=None) == list(range(1, 9))
+    default = review_db.list_review_candidates()
+    assert default == review_db.list_review_candidates(mode="uncertain")
+    assert [row["start_sec"] for row in default["items"]] == [3, 5, 4, 2]
+    with pytest.raises(ValueError):
+        review_db.list_review_candidates(mode="timeline")
+
+
+def test_review_lock_filters(review_db: CorpusDB) -> None:
+    for lock, expected in [("any", [3, 7, 8]), ("content", [3]), ("speaker", [7]), ("both", [8])]:
+        result = review_db.list_review_candidates(mode="locked", lock_filter=lock)
+        assert [item["start_sec"] for item in result["items"]] == expected
+    assert review_db.list_review_candidates(mode="locked")["total"] == 3
+    assert review_db.list_review_candidates(mode="locked", sim_min=0.7)["total"] == 1
+    assert review_db.list_review_candidates(mode="all", include_locked=True, lock_filter="speaker")["total"] == 1
+
+
+def test_review_admin_fts_and_composed_filters(review_db: CorpusDB) -> None:
+    route = "/api/v1/admin/review/candidates"
+    client = TestClient(create_app(db_path=review_db.db_path, enable_admin=True))
+    public = TestClient(create_app(db_path=review_db.db_path, enable_admin=False))
+    params = dict(mode="all", q="四禧丸子", bvid="BV1AUDIT0001", speaker_name="又一", sort="relevance")
+    assert public.get(route, params=params).status_code == 404
+    fuzzy = client.get(route, params=params).json()
+    assert fuzzy["total"] == 2 and "四喜丸子" in fuzzy["fuzzy_expanded"]["四禧丸子"]
+    assert {item["start_sec"] for item in fuzzy["items"]} == {1, 2}
+    exact = client.get(route, params={**params, "fuzzy": False}).json()
+    assert exact["total"] == 1 and exact["items"][0]["start_sec"] == 2
+    assert exact["fuzzy_expanded"] == {}
+    assert client.get(route, params={"mode": "all", "q": "%", "sort": "relevance"}).json()["total"] == 1
+    filters = dict(mode="all", speaker_mismatch=True, speaker_label="host,mixed", include_locked=True,
+                   date_from="2026-11-26", date_to="2026-11-26", sort="timeline", offset=1, limit=2)
+    result = client.get(route, params=filters).json()
+    assert result["total"] == 4 and [item["start_sec"] for item in result["items"]] == [2, 4]
+    assert client.get(route, params={"mode": "all", "date_from": "2026-11-27"}).json()["total"] == 1
+    assert client.get(route, params={"mode": "locked", "lock_filter": "both"}).json()["total"] == 1
+    assert client.get(route, params={"mode": "all", "speaker_label": "host,bad"}).status_code == 400
+    assert client.get(route, params={"sort": "bad"}).status_code == 422
+
+
 def test_manual_correction_locks_batch_review_revert_sync_and_public_isolation(tmp_path: Path) -> None:
     from sixiwanzi_corpus.db import SubtitleRow, VideoRecord
     from sixiwanzi_corpus.normalizer import append_literal_replace_rule, preview_literal_replace_rule
@@ -704,6 +805,15 @@ def test_manual_correction_locks_batch_review_revert_sync_and_public_isolation(t
     rv = loc_client.get("/api/v1/admin/review/candidates", params={"mode": "uncertain"}).json()
     assert rv["total"] == 2
     assert {x["id"] for x in rv["items"]} == {s1, s2}
+    # 支持逗号分隔多 UP 筛选（供合并后的统一检索与校对台复用多选 UP 标签）
+    rv_multi = loc_client.get(
+        "/api/v1/admin/review/candidates", params={"mode": "uncertain", "up_name": "沐霂,恬豆"}
+    ).json()
+    assert rv_multi["total"] == 2
+    rv_miss = loc_client.get(
+        "/api/v1/admin/review/candidates", params={"mode": "uncertain", "up_name": "沐霂,梨安"}
+    ).json()
+    assert rv_miss["total"] == 0
 
     # 修改 s0 字幕正文（故意改成一个容易被规则命中的词，校验后续 normalize 不会覆盖人工锁定行）
     r_edit0 = loc_client.patch(
@@ -3382,3 +3492,428 @@ def test_live_sessions_mapping_merge_split_lock_and_delta_sync(tmp_path: Path) -
     assert sid_after_split["BV1Rr421M7nT"] == "mm_20240820_14"
     assert sid_after_split["BV17Z421K7n2"] == "mm_20240820_14_2"
     assert sid_after_split["BV14M4m1y7AT"] == "mm_20240820_15"
+
+
+def test_public_editorial_session_grouped_search_and_csv_export(tmp_path: Path) -> None:
+    """验证新版三层公开前端所需的只读接口：场次目录/详情、按场次聚合检索、分P时间轴与流式 CSV 导出."""
+    from fastapi.testclient import TestClient
+    from backend.app import create_app
+    from sixiwanzi_corpus.db import SubtitleRow, VideoRecord
+    from sixiwanzi_corpus.sessions import rebuild_live_sessions
+
+    db_path = tmp_path / "editorial_api.db"
+    db = CorpusDB(db_path)
+    db.init_db()
+
+    # 1. 跨 BV 合并的同一场直播（17点场 + 19点场，同名《早来》）
+    db.save_video_and_subtitles(
+        VideoRecord(
+            bvid="BV1ED000001A",
+            page=1,
+            cid=9001,
+            up_name="恬豆",
+            pub_date="2026-12-19",
+            pub_ts=1797670800,
+            duration_sec=7200,
+            title="【直播回放】早来 2026年12月19日17点场",
+            part_title="P1",
+            subtitle_lan="asr-qwen3-1.7b",
+            subtitle_status="ok",
+            voiceprint_status="done",
+        ),
+        [
+            SubtitleRow(
+                up_name="恬豆", bvid="BV1ED000001A", page=1, pub_date="2026-12-19",
+                start_sec=60.0, end_sec=64.0, content="今天开播先点一杯奶茶",
+                speaker_label="host", speaker_name="恬豆", speaker_sim=0.82,
+            ),
+            SubtitleRow(
+                up_name="恬豆", bvid="BV1ED000001A", page=1, pub_date="2026-12-19",
+                start_sec=3600.0, end_sec=3604.0, content="中段聊一聊奶茶热量",
+                speaker_label="host", speaker_name="恬豆", speaker_sim=0.81,
+            ),
+            SubtitleRow(
+                up_name="恬豆", bvid="BV1ED000001A", page=1, pub_date="2026-12-19",
+                start_sec=3620.0, end_sec=3624.0, content="外部视频里也在喝奶茶",
+                speaker_label="external", speaker_name="", speaker_sim=0.12,
+            ),
+        ],
+    )
+    db.save_video_and_subtitles(
+        VideoRecord(
+            bvid="BV1ED000001B",
+            page=1,
+            cid=9002,
+            up_name="恬豆",
+            pub_date="2026-12-19",
+            pub_ts=1797678000,
+            duration_sec=7500,
+            title="【直播回放】早来 2026年12月19日19点场",
+            part_title="P1",
+            subtitle_lan="asr-qwen3-1.7b",
+            subtitle_status="ok",
+            voiceprint_status="done",
+        ),
+        [
+            SubtitleRow(
+                up_name="恬豆", bvid="BV1ED000001B", page=1, pub_date="2026-12-19",
+                start_sec=120.0, end_sec=125.0, content="下半场继续聊奶茶和甜品",
+                speaker_label="host", speaker_name="恬豆", speaker_sim=0.85,
+            ),
+            SubtitleRow(
+                up_name="恬豆", bvid="BV1ED000001B", page=1, pub_date="2026-12-19",
+                start_sec=5000.0, end_sec=5005.0, content="收尾再提一句奶茶，晚安啦",
+                speaker_label="host", speaker_name="恬豆", speaker_sim=0.84,
+            ),
+        ],
+    )
+
+    # 2. 另一位成员的团播场次
+    db.save_video_and_subtitles(
+        VideoRecord(
+            bvid="BV1ED000002G",
+            page=1,
+            cid=9003,
+            up_name="沐霂",
+            pub_date="2026-12-20",
+            pub_ts=1797768000,
+            duration_sec=5400,
+            title="【直播回放】3D团播：奶茶大作战 2026年12月20日20点场",
+            part_title="P1",
+            scene_type="group",
+            subtitle_lan="asr-qwen3-1.7b",
+            subtitle_status="ok",
+            voiceprint_status="done",
+        ),
+        [
+            SubtitleRow(
+                up_name="沐霂", bvid="BV1ED000002G", page=1, pub_date="2026-12-20",
+                start_sec=300.0, end_sec=305.0, content="大家一起分奶茶喝",
+                scene_type="group", speaker_label="mixed", speaker_name="沐霂", speaker_sim=0.62,
+            ),
+        ],
+    )
+    rebuild_live_sessions(db, dry_run=False)
+
+    pub_app = create_app(db_path=db_path, enable_admin=False)
+    client = TestClient(pub_app)
+
+    # 1. 公网只读隔离 + 新版前端静态文件与 WebP 图片挂载
+    assert client.get("/admin").status_code == 404
+    assert client.get("/debug").status_code == 404
+    r_home = client.get("/")
+    assert r_home.status_code == 200 and "直播语料库" in r_home.text and "images/logo.webp" in r_home.text
+    assert client.get("/styles.css").status_code == 200
+    assert client.get("/app.js").status_code == 200
+    assert client.get("/config.js").status_code == 200
+    assert client.get("/images/logo.webp").status_code == 200
+
+    # 2. 场次列表与全量轻量目录
+    r_sess = client.get("/api/v1/sessions", params={"limit": 10})
+    assert r_sess.status_code == 200
+    s_data = r_sess.json()
+    assert s_data["total"] == 2
+    assert s_data["items"][0]["session_id"] == "mm_20261220_20"
+    assert s_data["items"][0]["scene_type"] == "group"
+    assert s_data["items"][1]["session_id"] == "td_20261219_17"
+    assert s_data["items"][1]["part_count"] == 2
+
+    r_cat = client.get("/api/v1/sessions/catalog")
+    assert r_cat.status_code == 200
+    assert r_cat.json()["total"] == 2
+
+    # 3. 单场详情：跨 BV 自动生成直白分段名「17点场」「19点场」
+    r_det = client.get("/api/v1/sessions/td_20261219_17")
+    assert r_det.status_code == 200
+    det = r_det.json()
+    assert det["is_multi_bv"] is True
+    assert [p["label"] for p in det["parts"]] == ["17点场", "19点场"]
+    assert client.get("/api/v1/sessions/not_exists_999").status_code == 404
+
+    # 4. 按场次聚合检索：命中总数、代表性跨时段 3 抽样、排序 hits_desc、仅主播原声过滤
+    r_grp = client.get(
+        "/api/v1/search/grouped",
+        params={"q": "奶茶", "speaker_source": "host", "sort": "hits_desc"},
+    )
+    assert r_grp.status_code == 200
+    g_data = r_grp.json()
+    assert g_data["totals"] == {"lines": 5, "sessions": 2}
+    assert g_data["groups"][0]["session_id"] == "td_20261219_17"
+    assert g_data["groups"][0]["hit_count"] == 4
+    assert len(g_data["groups"][0]["samples"]) == 3
+    sample_labels = [x["part_label"] for x in g_data["groups"][0]["samples"]]
+    assert sample_labels[0] == "17点场"
+    assert sample_labels[-1] == "19点场"
+
+    # 5. 全场时间轴按分 P 过滤
+    r_part = client.get(
+        "/api/v1/search",
+        params={"session_id": "td_20261219_17", "bvid": "BV1ED000001B", "part_page": 1},
+    )
+    assert r_part.status_code == 200
+    p_data = r_part.json()
+    assert p_data["pagination"]["total"] == 2
+    assert all(it["part_label"] == "19点场" for it in p_data["items"])
+
+    # 6. 流式 CSV 导出（含 UTF-8 BOM、9 列字段、直白分段名与空降链接）
+    r_csv = client.get("/api/v1/search/export", params={"q": "奶茶", "speaker_source": "host"})
+    assert r_csv.status_code == 200
+    assert r_csv.headers.get("X-Export-Total") == "5"
+    assert r_csv.headers.get("X-Export-Truncated") == "0"
+    raw_bytes = r_csv.content
+    assert raw_bytes.startswith(b"\xef\xbb\xbf")
+    csv_lines = raw_bytes.decode("utf-8-sig").splitlines()
+    assert csv_lines[0] == "序号,直播场次,主播,直播时间,分段/分P,时间戳,发言人,字幕内容,B站跳转链接"
+    assert len(csv_lines) == 6  # 1 header + 5 host/mixed rows
+    assert "17点场" in "\n".join(csv_lines)
+    assert "19点场" in "\n".join(csv_lines)
+    assert "https://www.bilibili.com/video/BV1ED000001A/?t=60" in "\n".join(csv_lines)
+
+
+def test_guard_safe_slicing_and_buckets():
+    import numpy as np
+    from sixiwanzi_corpus import voiceprint as vp
+
+    assert [vp._pick_gpu_bucket(n) for n in [39, 61, 140, 150, 151, 166, 850]] == [60, 90, 140, 150, 155, 180, 850]
+    sr = 16000
+    rows = [{"start_sec": a, "end_sec": b} for a, b in [(0, 1), (1, 1.5), (1.5, 2)]]
+    x = np.ones(sr * 2, np.float32)
+    x[sr:sr*3//2] = .2
+    _, trimmed, _ = vp._safe_slice(x, sr, rows, 1)
+    assert len(trimmed) == sr // 2 and trimmed.max() < .3
+    rows[1]["end_sec"] = 1.2
+    _, short, _ = vp._safe_slice(x, sr, rows, 1)
+    assert len(short) == 6400 and not short[3200:].any()
+    x[:] = 0
+    x[8000:16000] = .2
+    rows = [{"start_sec": 0., "end_sec": 2.}]
+    assert len(vp._safe_slice(x, sr, rows, 0)[1]) == 8000 + 2560
+    x[:] = 0
+    x[:1280] = .1
+    assert not len(vp._safe_slice(x, sr, rows, 0)[1])
+    x = np.ones(sr * 18, np.float32)
+    pack = vp._prepare_part_fbanks(x, sr, [{"start_sec": 0., "end_sec": 18.}], cpu=True)
+    assert [len(y) for y in pack["chunks"]] == [6 * sr] * 3
+    assert np.array_equal(np.concatenate(pack["chunks"]), x)
+
+
+def _guard_features(x):
+    import numpy as np
+    return {"X_fp16": x.astype(np.float16), "W_fp16": np.empty((0, x.shape[1]), np.float16),
+            "wi": np.empty(0, int), "p90": np.full(len(x), .1), "rms": np.zeros(0)}
+
+
+def test_guard_priors_gate_no_fallback_and_override():
+    import numpy as np
+    from sixiwanzi_corpus import voiceprint_guard as guard
+
+    t = np.arange(16) // 4 * 300.
+    static = np.tile([.1, .7], (16, 1))
+    args = (0, ["A", "B"], np.array([.5, .5]), {})
+    state, _, solo, group, guest = guard.presence(t, np.full(16, 2), static, *args)
+    assert (state == guard.CONFIRMED).all() and group.all() and not guest.any()
+    state, *_ = guard.presence(t[:8], np.full(8, 2), static[:8], *args)
+    assert (state[:, 1] == guard.LOCAL_ONLY).all()
+    # B 胜出，A 虽过阈值也不可顺延。
+    x = np.array([[.55, .7, np.sqrt(1 - .55**2 - .7**2)]] * 2)
+    p = np.eye(3)[[0, 0, 1, 1]]
+    times = np.array([0., 300.])
+    args = (_guard_features(x), times, times+2, "A", ["A", "B"], p, [0, 0, 1, 1], {})
+    results, info = guard.decide(*args, {})
+    assert info["solo_lines"] == 2 and not info["guest_enabled"]
+    assert all(not name and sim == pytest.approx(.7, abs=.001) for _, sim, name in results)
+    results, info = guard.decide(*args, {"confirmed_members": ["B"], "intervals": [
+        {"start_sec": 300, "end_sec": 400, "excluded_members": ["B"]}]})
+    assert results[0][2] == "B" and results[1][0] == "external" and not results[1][2]
+    assert info["group_lines"] == 1
+
+
+def test_guard_mixed_requires_energy_and_retains_static_member():
+    import numpy as np
+    from sixiwanzi_corpus.voiceprint_guard import decide
+
+    p = np.eye(3)[[0, 0, 1, 1]]
+    f = _guard_features(np.array([[.4, .6, np.sqrt(.48)]]))
+    f.update(W_fp16=np.eye(3)[[0, 0, 2, 2]], wi=np.zeros(4, int), rms=np.array([.1, .1, .01, .01]))
+    args = (f, np.array([0]), np.array([3]), "A", ["A", "B"], p, [0, 0, 1, 1], {})
+    assert decide(*args, {})[0][0][0] != "mixed"
+    f["rms"][:] = .05
+    label, sim, name = decide(*args, {})[0][0]
+    assert (label, name) == ("mixed", "A") and sim == pytest.approx(.4, abs=.001)
+    assert decide(*args, {"force_solo": True})[0][0][0] != "mixed"
+
+
+def test_guard_held_out_anchors_and_guest():
+    import numpy as np
+    from sixiwanzi_corpus import voiceprint_guard as guard
+
+    t = np.repeat(np.arange(6) * 300., 3)
+    x = np.zeros((len(t), 3))
+    x[:, 0] = 1
+    x[:3] = [0, 0, 1]
+    static = np.tile([.7, .1], (len(t), 1))
+    valid = np.ones(len(t), bool)
+    state = np.tile([guard.CONFIRMED, guard.UNLIKELY], (len(t), 1))
+    fused, count = guard.adapt(x, static, t, t // 300, state, valid)
+    assert count == [12, 0] and fused[0, 0] == pytest.approx(.75 * .7)
+    assert guard.adapt(x[:-3], static[:-3], t[:-3], t[:-3] // 300, state[:-3], valid[:-3])[0][0, 0] == .7
+
+    # 18 条跨块残余为外部人声，末句静态分够高，但比外部质心低。
+    x[:] = [0, 0, 1]
+    x[-1] = [.56, 0, np.sqrt(1 - .56**2)]
+    args = (_guard_features(x), t, t+2, "A", ["A", "B"], np.eye(3)[[0, 0, 1, 1]], [0, 0, 1, 1], {})
+    res, summary = guard.decide(*args, {})
+    assert summary["clusters"]["guest_confirmed"] == 1 and summary["guest_veto"] == 1
+    assert res[-1][0] == "external"
+    for rule in ({"disable_guest": True}, {"confirmed_members": ["B"]}, {"force_solo": True}):
+        res, summary = guard.decide(*args, rule)
+        assert not summary["guest_enabled"] and not summary["clusters"] and res[-1][0] == "host"
+
+
+def _guard_db(path):
+    from sixiwanzi_corpus.db import SubtitleRow, VideoRecord
+
+    db = CorpusDB(path)
+    db.init_db()
+    attrs = dict(bvid="BVTEST", page=1, up_name="恬豆", pub_date="2026-12-01")
+    meta = {"song_intervals": [{"sv_singers": ["恬豆"], "kind": "song", "custom": 1}], "other": 2}
+    db.save_video_and_subtitles(VideoRecord(**attrs, subtitle_status="ok", extra_meta=meta), [
+        SubtitleRow(**attrs, start_sec=i*3, end_sec=i*3+2, content=f"测试台词{i}") for i in range(3)])
+    with db.session() as conn:
+        conn.execute("UPDATE subtitles SET speaker_label='external', speaker_locked=1 WHERE start_sec=0")
+    return db
+
+
+def test_guard_cache_admin_and_unknown(tmp_path, monkeypatch):
+    import numpy as np
+    from sixiwanzi_corpus import voiceprint as vp
+    from sixiwanzi_corpus.search import format_speaker_export_label
+
+    db = _guard_db(tmp_path / "guard.db")
+    assert format_speaker_export_label("unknown", "", "恬豆") == "未识别"
+    svc = SearchService(db)
+    assert svc.search(SearchQuery(q="测试台词", speaker_source="unknown"))["pagination"]["total"] == 2
+    model = tmp_path / "model"
+    model.write_bytes(b"test")
+    monkeypatch.setattr(vp, "DEFAULT_MODEL_PATH", model)
+    monkeypatch.setenv("ZJ_SV_CACHE_DIR", str(tmp_path))
+    names, mat, owners = vp.build_member_prototype_matrix(vp.load_voiceprints()["members"])
+    with db.session() as conn:
+        rows = vp._part_rows(conn, "BVTEST", 1)
+    path = vp._cache_path("BVTEST", 1)
+    x = np.tile(mat[owners.index(names.index("恬豆"))], (3, 1))
+    vp._write_cache(path, rows, _guard_features(x), vp._file_sha(model))
+    with np.load(path) as data:
+        assert data["X_fp16"].dtype == np.float16
+    assert vp.rescore_part_from_cache(db, "BVTEST", 1)["changed"] == 2
+    assert vp.rescore_part_from_cache(db, "BVTEST", 1)["changed"] == 0
+    route = "/api/v1/admin/videos/BVTEST/1/voiceprint-override"
+    client = TestClient(create_app(db_path=db.db_path, enable_admin=True))
+    assert TestClient(create_app(db_path=db.db_path, enable_admin=False)).get(route).status_code == 404
+    assert client.get(route).json()["voiceprint_override"] is None
+    assert client.post(route, json={"confirmed_members": ["无效"]}).status_code == 422
+    result = client.post(route, json={"excluded_members": ["恬豆"], "rescore": True}).json()
+    assert result["rescored"] and result["rescore"]["changed"] == 2
+    assert client.get(route).json()["voiceprint_override"]["excluded_members"] == ["恬豆"]
+    from sixiwanzi_corpus.sync_delta import build_manifest, export_delta
+    excluded_manifest = build_manifest(db)
+    with monkeypatch.context() as patch:
+        def fail_scene(*args, **kwargs):
+            raise RuntimeError("scene failed")
+        patch.setattr(vp, "refresh_part_group_scene_tag", fail_scene)
+        with pytest.raises(RuntimeError, match="scene failed"):
+            vp.set_voiceprint_override(db, "BVTEST", 1, clear=True, rescore=True)
+    assert vp.get_voiceprint_override(db, "BVTEST", 1)["excluded_members"] == ["恬豆"]
+    with db.session() as conn:
+        assert conn.execute("SELECT count(*) FROM subtitles WHERE speaker_label='host'").fetchone()[0] == 0
+    assert client.post(route, json={"clear": True, "rescore": True}).json()["rescore"]["changed"] == 2
+    assert export_delta(db, excluded_manifest, tmp_path / "clear.gz", voiceprint_only=True)["parts_changed"] == 1
+    meta = json.loads(db.get_video("BVTEST")["extra_meta"])
+    assert "voiceprint_override" not in meta and meta["other"] == 2
+    assert meta["song_intervals"] == [{"sv_singers": ["恬豆"], "kind": "song", "custom": 1}]
+    with db.session() as conn:
+        assert tuple(conn.execute("SELECT speaker_locked,speaker_label,speaker_sim FROM subtitles WHERE start_sec=0").fetchone()) == (1, "external", None)
+        conn.execute("UPDATE subtitles SET end_sec=1.9 WHERE start_sec=0")
+    with pytest.raises(vp.VoiceprintCacheMiss):
+        vp.rescore_part_from_cache(db, "BVTEST", 1)
+    assert "cache_miss" in client.post(route, json={"disable_guest": True, "rescore": True}).json()
+
+
+def test_guard_voiceprint_only_delta(tmp_path):
+    import gzip
+    from sixiwanzi_corpus.sync_delta import apply_delta, build_manifest, export_delta
+
+    local, cloud = [_guard_db(tmp_path / f"{n}.db") for n in ("local", "cloud")]
+    with local.session() as conn:
+        conn.execute("UPDATE subtitles SET speaker_label='host',speaker_name='恬豆',speaker_sim=.7")
+        conn.execute("UPDATE videos SET voiceprint_status='done'")
+    with cloud.session() as conn:
+        conn.execute("CREATE TRIGGER forbid_delete BEFORE DELETE ON subtitles BEGIN SELECT RAISE(ABORT,'delete'); END")
+        conn.execute("CREATE TRIGGER forbid_fts BEFORE UPDATE OF content_fts ON subtitles BEGIN SELECT RAISE(ABORT,'fts'); END")
+        before = conn.execute("SELECT * FROM subtitles_fts_data ORDER BY id").fetchall()
+    path = tmp_path / "vp.json.gz"
+    export_delta(local, build_manifest(cloud), path, voiceprint_only=True)
+    payload = json.loads(gzip.decompress(path.read_bytes()))
+    assert payload["mode"] == "voiceprint_only" and "测试台词" not in str(payload)
+    assert len(payload["parts"][0]["subtitles"][0]) == 7
+    res = apply_delta(cloud, path)
+    assert res["parts_applied"] == 1 and res["subtitles_updated"] == 2 and res["subtitles_inserted"] == 0
+    with cloud.session() as conn:
+        assert before == conn.execute("SELECT * FROM subtitles_fts_data ORDER BY id").fetchall()
+        assert [r[0] for r in conn.execute("SELECT speaker_label FROM subtitles ORDER BY id")] == ["external", "host", "host"]
+        conn.execute("UPDATE subtitles SET content='已改', speaker_sim=.3 WHERE start_sec=3")
+    res = apply_delta(cloud, path)
+    assert res["parts_skipped_mismatch"] == 1 and res["mismatched_parts"] == ["BVTEST#1"]
+    with cloud.session() as conn:
+        assert conn.execute("SELECT speaker_sim FROM subtitles WHERE start_sec=3").fetchone()[0] == .3
+
+
+def test_guard_solo_smoothing_requires_two_disjoint_direct_neighbors():
+    import numpy as np
+    from sixiwanzi_corpus.voiceprint_guard import decide
+
+    x = np.array([[1., 0., 0.], [.44, 0., np.sqrt(1 - .44**2)], [1., 0., 0.]])
+    t = np.array([0., 2.1, 3.2])
+    end = np.array([2., 3.1, 5.2])
+    args = (_guard_features(x), t, end, "A", ["A", "B"], np.eye(3)[[0, 0, 1, 1]], [0, 0, 1, 1], {})
+    assert decide(*args, {})[0][1][0] == "host"
+    assert decide(*args, {"force_solo": False})[0][1][0] == "external"
+    t[1] = 1.9
+    assert decide(*args, {})[0][1][0] == "external"
+    t[1] = 2.1
+    t[2] = 3.9
+    assert decide(*args, {})[0][1][0] == "external"
+
+
+def test_list_voiceprint_targets_upgrade_v2_resumable(tmp_path: Path):
+    import json
+    from sixiwanzi_corpus.db import SubtitleRow, VideoRecord
+    from sixiwanzi_corpus.voiceprint import list_voiceprint_targets
+
+    db = CorpusDB(tmp_path / "upv2.db")
+    db.init_db()
+    for bvid, vp_status, meta in [
+        ("BV1LEG00001", "done", "{}"),
+        ("BV1V2OK0002", "done", json.dumps({"voiceprint": {"version": 2, "strategy": "Guard"}})),
+        ("BV1NONE0003", "none", "{}"),
+    ]:
+        db.save_video_and_subtitles(
+            VideoRecord(
+                bvid=bvid,
+                page=1,
+                up_name="恬豆",
+                title=bvid,
+                pub_date="2026-12-20",
+                subtitle_status="ok",
+                extra_meta=meta,
+            ),
+            [SubtitleRow(up_name="恬豆", bvid=bvid, page=1, pub_date="2026-12-20", start_sec=1.0, end_sec=3.0, content="你好")],
+        )
+        with db.session() as conn:
+            conn.execute("UPDATE videos SET voiceprint_status=? WHERE bvid=?", (vp_status, bvid))
+
+    legacy_only = [t["bvid"] for t in list_voiceprint_targets(db, upgrade_v2=True, limit=0)]
+    assert set(legacy_only) == {"BV1LEG00001", "BV1NONE0003"}
+    assert "BV1V2OK0002" not in legacy_only
+    normal_only = [t["bvid"] for t in list_voiceprint_targets(db, limit=0)]
+    assert normal_only == ["BV1NONE0003"]

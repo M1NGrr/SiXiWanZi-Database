@@ -232,6 +232,29 @@ def build_admin_router(db: CorpusDB, *, rules_path: Optional[Path] = None) -> AP
     router = APIRouter(prefix="/api/v1/admin", tags=["Local Admin API (Private)"])
     eff_rules_path = Path(rules_path) if rules_path else DEFAULT_RULES_PATH
 
+    @router.get("/videos/{bvid}/{page}/voiceprint-override")
+    def read_voiceprint_override(bvid: str, page: int) -> Dict[str, Any]:
+        from sixiwanzi_corpus.voiceprint import get_voiceprint_override
+
+        try:
+            return {"bvid": bvid, "page": page, "voiceprint_override": get_voiceprint_override(db, bvid, page)}
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/videos/{bvid}/{page}/voiceprint-override")
+    def write_voiceprint_override(bvid: str, page: int, body: Dict[str, Any]) -> Dict[str, Any]:
+        from sixiwanzi_corpus.voiceprint import set_voiceprint_override
+
+        clear, rescore = body.pop("clear", False), body.pop("rescore", False)
+        if not isinstance(clear, bool) or not isinstance(rescore, bool):
+            raise HTTPException(status_code=422, detail="clear 和 rescore 必须为布尔值")
+        try:
+            return set_voiceprint_override(db, bvid, page, body, clear=clear, rescore=rescore)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     ingest_lock = threading.Lock()
     ingest_state: Dict[str, Any] = {
         "running": False,
@@ -723,18 +746,30 @@ def build_admin_router(db: CorpusDB, *, rules_path: Optional[Path] = None) -> AP
             seg["jump_url"] = build_bilibili_jump_url(str(seg["bvid"]), int(seg["page"]), st)
         return res
 
-    @router.get("/review/candidates", summary="获取集中校对队列（声纹灰色边界 / 混音 / 高分无关音轨 / 场次时间轴）")
+    @router.get("/review/candidates", summary="检索字幕、校对声纹与查看锁定记录")
     def list_review_candidates(
         mode: str = Query(
             default="uncertain",
-            pattern="^(uncertain|mixed|external|timeline|locked)$",
-            description="uncertain=灰色边界与混音，mixed=仅含混音，external=高分无关音轨，timeline=按BV时间轴顺序，locked=已人工校对",
+            pattern="^(all|uncertain|mixed|external|timeline|locked)$",
+            description="all=组合筛选，uncertain=灰色边界与混音，mixed=仅含混音，external=高分无关音轨，timeline=按BV时间轴顺序，locked=已人工校对",
         ),
         up_name: Optional[str] = Query(default=None),
         bvid: Optional[str] = Query(default=None),
         page: Optional[int] = Query(default=None, ge=1),
-        sim_min: float = Query(default=0.40, ge=-1.0, le=1.0),
-        sim_max: float = Query(default=0.56, ge=-1.0, le=1.0),
+        speaker_label: Optional[str] = Query(default=None, description="声音类型，逗号分隔"),
+        speaker_name: Optional[str] = Query(default=None, description="当前标注成员，逗号分隔"),
+        speaker_mismatch: bool = Query(default=False),
+        uncertain_only: bool = Query(default=False, description="all 模式下筛选混音或灰色区间（默认 0.40～0.56）"),
+        sim_min: Optional[float] = Query(default=None, ge=-1.0, le=1.0),
+        sim_max: Optional[float] = Query(default=None, ge=-1.0, le=1.0),
+        q: Optional[str] = Query(default=None),
+        fuzzy: bool = Query(default=True),
+        date_from: Optional[str] = Query(default=None),
+        date_to: Optional[str] = Query(default=None),
+        lock_filter: Optional[str] = Query(default=None, pattern="^(any|content|speaker|both)$"),
+        sort: Optional[str] = Query(
+            default=None, pattern="^(default|date_desc|date_asc|timeline|boundary|sim_desc|sim_asc|relevance)$"
+        ),
         start_sec: Optional[float] = Query(default=None, ge=0.0),
         end_sec: Optional[float] = Query(default=None, ge=0.0),
         include_locked: bool = Query(default=False),
@@ -747,6 +782,16 @@ def build_admin_router(db: CorpusDB, *, rules_path: Optional[Path] = None) -> AP
                 up_name=up_name,
                 bvid=bvid,
                 page=page,
+                speaker_label=speaker_label,
+                speaker_name=speaker_name,
+                speaker_mismatch=speaker_mismatch,
+                uncertain_only=uncertain_only,
+                q=q,
+                fuzzy=fuzzy,
+                date_from=date_from,
+                date_to=date_to,
+                lock_filter=lock_filter,
+                sort=sort,
                 sim_min=sim_min,
                 sim_max=sim_max,
                 start_sec=start_sec,

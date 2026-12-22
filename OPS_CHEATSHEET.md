@@ -1,6 +1,7 @@
 # 本地增量、转录与纠错运维速查表（OPS Cheatsheet）
 
 > **维护约定（自动同步更新）**：凡在本仓库新增、修改或删除任何本地运维脚本、增量同步逻辑、转录/声纹/纠错脚本、CLI 子命令或定时任务参数时，**必须同步更新本文件**，确保文档与当前主线代码保持一致。  
+> **声纹专项核对基线**：2026-12-22 · Guard v2、缓存重判、覆盖接口与轻量补丁见 5.4。
 > **最后核对基线**：`main` @ `2026-12-16`（已启用正式域名 HTTPS 与云端一键公网启停开关 `sixiwanzi-site`、**多源增量同步框架** `官方回放 > 三位民间 UP（@小海獭kiku / @愉光Omega / @丸子弹幕版录播机）> 云主机 OSS 自录` 与三方完整度交叉校验 / 冷静期拍板 / `.hold` 保护 / 云端内网流式抽音频、云主机自动差量热同步、**全局直播场次映射索引** `live_sessions / session_video_segments / v_session_manifest`、单视频补录分 P 级两层查重与仅入库无重复分 P 裁决、AST 歌曲区间持久化与 CAM++ 歌曲声纹回填、L1/L2/L2.5 歌单挖掘工具链，以及基于高置信声纹的单播/团播自动分类与严格并列 5 标签检索）  
 > **运行环境前提**：
 > - 所有命令默认在项目根目录 `C:\Users\M1NG\.t3\projects\project` 的 **Windows PowerShell 5.1** 中执行（命令串联用 `;`，**不使用 `&&` / `||`**）。
@@ -25,8 +26,8 @@
 | **歌曲清洗** | `scripts/clean_corpus_songs.py` | 存量语料库 AST 纯音乐幻觉与歌曲歌词批量物理清洗（支持断点续跑、`PAUSE_SONG` 优雅暂停与 `content_locked=1` 保护） | `.venv-qwen-asr` | 是 | 是 |
 | **歌曲挖掘** | `scripts/extract_song_candidates.py` | 双轨只读歌曲区间挖掘（新增量优先直读 `videos.extra_meta.song_intervals`，存量自动回退字幕空洞 + `song_clean.log`），导出前后报幕与空降链接 | `.venv` | 否（纯只读） | 否 |
 | **歌曲定名 L1/L2/L2.5** | `scripts/enrich_songs_l1_comments.py` / `scripts/l2_song_batcher.py` / `scripts/l25_zbackup_lyrics.py` | 漏斗 L1（B 站评论时间轴）、L2（紧凑分片子 Agent 报幕推理）与 L2.5（Z 盘清洗前冷备原始歌词 + 声纹真唱/播歌区分）及回写原表格 | `.venv` | 否（纯只读） | 否 |
-| **声纹与团播打标** | `sixiwanzi_corpus/voiceprint.py`（`run.py score-voiceprints` / `enroll-voiceprint` / `tag-group-streams`） | 5-Prototype CAM++ GPU 声纹打分、成员声纹模板提取（读写 `config/voiceprints.json`），以及基于高置信声纹自动区分单播(`solo`)/团播(`group`) | `.venv` | 是 | 打分占 GPU；重算团播零 GPU |
-| **声纹校准** | `scripts/calibrate_voiceprint.py` / `scripts/upgrade_voiceprints.py` | 基于人工锁定样本校准成员阈值 / 跨年代 5 原型模板重建与留出集验证 | `.venv` | 只读库（`--apply` 写 JSON） | `upgrade` 用 GPU/CPU |
+| **声纹与团播打标** | `sixiwanzi_corpus/voiceprint.py` + `sixiwanzi_corpus/voiceprint_guard.py`（`run.py score-voiceprints` / `set-voiceprint-override` / `enroll-voiceprint` / `tag-group-streams`） | Guard v2 开放集 CAM++ GPU 声纹打分（安全切片 + 软门控 + 25% 块外正锚点 + 仅单人外部场 Guest 竞争 + FP16 缓存重判 `--from-cache` + 存量续跑升级 `--upgrade-v2`）、场次人工覆盖、声纹模板提取，以及单播(`solo`)/团播(`group`)自动分类 | `.venv` | 是 | 打分占 GPU；缓存重判/重算团播零 GPU |
+| **声纹校准** | `scripts/calibrate_voiceprint.py` / `scripts/upgrade_voiceprints.py` | 基于人工锁定样本校准成员阈值 / 跨年代 5 原型模板重建与留出集验证 | `.venv` | 只读库（旧版校准须 `--apply --force-legacy` 才写 JSON） | `upgrade` 用 GPU/CPU |
 | **纠错规则** | `config/correction_rules.json` + `sixiwanzi_corpus/normalizer.py`（`run.py normalize-corpus`） | v1.3 三层专有名词纠错引擎（FTS5 探针秒级扫描全库、跳过人工锁定行 `content_locked=1`） | `.venv` | 是（`--dry-run` 只读） | 否 |
 | **错词挖掘/巡检** | `scripts/mine_correction_rules.py` | 全库 SQLite 只读同音错词挖掘 + 人工校对历史（`subtitle_edits`）AI 错词巡检打包（`--ai-audit`） | `.venv` | 否（纯只读） | 否 |
 | **场次映射** | `sixiwanzi_corpus/sessions.py`（`run.py rebuild-sessions` / `assign-session`） | 全局直播场次映射索引（`live_sessions` + `session_video_segments` + 扁平只读视图 `v_session_manifest`），支持跨 BV 同场归档、单 BV 拆多场、增量自动归类、人工加锁与差量热同步上云 | `.venv` | 是（`--dry-run` 只读） | 否 |
@@ -248,6 +249,28 @@ Remove-Item -Force -ErrorAction SilentlyContinue data\tmp_asr\PAUSE_QWEN3
 
 ### 5.4 5-Prototype CAM++ GPU 声纹打分与模板校准
 
+#### Guard v2 本地重判与声纹补丁（2026-12-22 核对）
+
+- `sixiwanzi_corpus/voiceprint.py` 与 `sixiwanzi_corpus/voiceprint_guard.py` 共用邻句限界、20ms 能量裁剪、8.5s 连续分段和 4×5 静态原型。五分钟分块计算出场先验、块外正锚点和 75/25 融合分。仅单人外部场启用 Guest 否决。落库仍为静态余弦，保护逐句声纹锁及场景锁。仅音频推理会独立更新歌曲 `sv_*`，重判保留歌单。
+- 本地默认写入 `data/cache/voiceprint/v2_campplus/<bvid>_p<page>.npz` 与同名 JSON，`ZJ_SV_CACHE_DIR` 可直接指定缓存目录。清单含时间轴摘要、原字幕 ID、模型及向量校验值。缓存随本机保存，禁止提交或上云。`--from-cache` 命中时免下载，未命中将下载并推理；指定 BV 时可重判已完成分 P，批量重判已完成项需 `--force`。不希望触发音频下载时，用覆盖命令的 `--rescore`，未命中时只保存规则并报告 `cache_miss`。
+- 私有管理接口 `backend/routers/admin.py` 仅在本地挂载。对 `/api/v1/admin/videos/{bvid}/{page}/voiceprint-override` 执行 GET 查看，POST 整体替换，例如 `{"confirmed_members":["恬豆"],"excluded_members":["梨安"],"disable_guest":false,"force_solo":false,"intervals":[{"start_sec":300,"end_sec":600,"disable_guest":true}],"note":"连麦","rescore":true}`。区间按句首左闭右开依次覆盖。`force_solo` 省略为自动，true 强制频道主单播，false 禁止推断纯单播。POST `{"clear":true,"rescore":true}` 撤销。规则位于 `videos.extra_meta.voiceprint_override`。
+- `sixiwanzi_corpus/sync_delta.py` 的轻量补丁只用于字幕、其他元数据及歌单已同步的两库。**先更新接收端代码**，旧版不识别轻量包。只传声纹、场景、覆盖规则和更新时间，锁定的目标声纹保留。核对 `parts_skipped_mismatch` 和 `mismatched_parts`，缺失或条数、时间、文本 SHA-1 不符时跳过该分 P，改走常规差量。不要对未解决的跳过项反复导出首批。
+- 前台状态看逐 P 输出及末尾 JSON，缓存命中标记为 `[CACHE]`。批量打分暂停、中止及恢复沿用下方 `PAUSE_SV`、Ctrl+C 和重跑命令。单次覆盖及补丁无暂停哨兵，Ctrl+C 中断未提交事务。缓存重判使用原筛选条件重新运行。
+
+```powershell
+.\.venv\Scripts\python.exe run.py score-voiceprints --upgrade-v2 --limit 0
+.\.venv\Scripts\python.exe run.py score-voiceprints --bvid BV1xxxxxxxxx --page 1 --from-cache
+.\.venv\Scripts\python.exe run.py score-voiceprints --bvid BV1xxxxxxxxx --page 1 --force --no-cache
+.\.venv\Scripts\python.exe run.py set-voiceprint-override BV1xxxxxxxxx --page 1 --confirmed 恬豆 又一 --excluded 梨安 --disable-guest --rescore
+.\.venv\Scripts\python.exe run.py set-voiceprint-override BV1xxxxxxxxx --page 1 --clear --rescore
+Get-ChildItem data\cache\voiceprint\v2_campplus -Filter *.json
+# 接收端生成清单，拷回本地后导出。只在接收端执行最后一行。
+.\.venv\Scripts\python.exe run.py sync-manifest --out data\remote.json
+.\.venv\Scripts\python.exe run.py export-delta --voiceprint-only --remote-manifest data\remote.json --out data\sv.json.gz
+.\.venv\Scripts\python.exe run.py apply-delta data\sv.json.gz
+```
+
+
 - **项目位置**：
   - 核心引擎与打分：`sixiwanzi_corpus/voiceprint.py`（通过 `run.py score-voiceprints` / `run.py enroll-voiceprint` 调用，使用 `.venv`）
   - 声纹模板配置：`config/voiceprints.json`（4 位成员 × 5 原型 + 独立阈值）
@@ -277,8 +300,7 @@ Stop-Process -Id <PID> -Force
 # ── 声纹阈值校准与模板维护（低频专项）──
 # 1. 仅评估人工锁定样本（speaker_locked=1）建议的新阈值（只读不改配置）
 .\.venv\Scripts\python.exe scripts\calibrate_voiceprint.py --min-samples 20
-#    确认效果提升后正式写入 config/voiceprints.json：
-.\.venv\Scripts\python.exe scripts\calibrate_voiceprint.py --min-samples 20 --apply
+#    v2 需用完整四成员分数或向量缓存校准，单标量 --apply 默认拒绝，仅旧版可显式 --force-legacy。
 
 # 2. 从单场干净片段更新某位成员主声纹模板
 .\.venv\Scripts\python.exe run.py enroll-voiceprint 沐霂 --bvid BV1xxxxxxxxx --page 1 --start 10:00 --end 15:00
@@ -421,8 +443,10 @@ $env:PYTHONIOENCODING = "utf-8"
 - **作用与内容**：启动本地 FastAPI 后端与前端界面：
   - 公开检索页：`http://127.0.0.1:8000/`
   - 本地后台人工校对与运维台：`http://127.0.0.1:8000/admin`（等价路由 `/debug`、`/ui`；云端公网模式已彻底禁用）
-  - 在 `/admin` 修改字幕后自动标记 `content_locked=1`（防止后续转录与批量纠错覆盖）；修正说话人后自动标记 `speaker_locked=1`（可直接喂给 `scripts/calibrate_voiceprint.py` 自动校准声纹阈值）。
-  - 在 `/admin` 检索卡片、上下文抽屉或集中校对台支持「**选区重分句 / 合并拆分 / 删除废句**」（接口：`POST /api/v1/admin/subtitles/resegment`）：可将连续相邻的 1~N 条字幕在统一弹窗内按行合并、拆分、移字改界、微调时间戳并同步校正每句声纹；完整前后快照记录于 `subtitle_resegment_snapshots`，可在「校对历史与回滚」中一键无损恢复。
+  - 「字幕检索与校对」分为「改字幕 / 分句」「改声纹」「已锁定统览」。例如在恬豆场次点「时间轴校对」后，点「当前标注成员」中的「又一」查找该成员的全部标注，或点「串声排查」找出所有已标注为其他成员的字幕。核对上下文后可批量改来源。
+  - 本地核对接口 `GET /api/v1/admin/review/candidates` 支持 `mode=all&bvid=…&speaker_name=又一&include_locked=true`（成员可用逗号分隔），改用 `speaker_mismatch=true` 可排除空标注和本场 UP。组合筛选默认排除声纹锁，相似度留空不限；灰色边界预设为 0.40～0.56 或混音。锁定统览用 `mode=locked&lock_filter=any|content|speaker|both`，两种单锁筛选均排除双锁。
+  - 在 `/admin` 修改字幕后自动标记 `content_locked=1`（防止后续转录与批量纠错覆盖）；修正说话人后自动标记 `speaker_locked=1`（可供人工复核，现役 v2 禁用旧版单标量自动写回）。
+  - 在 `/admin` 字幕卡片与上下文抽屉中支持「**选区重分句 / 合并拆分 / 删除废句**」（接口：`POST /api/v1/admin/subtitles/resegment`）：可将连续相邻的 1~N 条字幕在统一弹窗内按行合并、拆分、移字改界、微调时间戳并同步校正每句声纹；完整前后快照记录于 `subtitle_resegment_snapshots`，可在「校对历史与回滚」中一键无损恢复。
   - 在 `/admin`「错词表管理」页可直接**查看、筛选、预览命中、新建、编辑、删除** `config/correction_rules.json` 中的全部自动替换规则（Tier 1 / Tier 2 正则边界、成员/日期约束）与 Tier 3 同音模糊搜索词组，并支持单规则/全库清洗（接口：`/api/v1/admin/rules`、`/rules/replace/*`、`/rules/fuzzy/*`、`/rules/normalize`）。
   - 同页内置「**从人工校对提炼的候选错词**」候选池：自动 diff 扫描 `subtitle_edits` 有效改字记录（默认改过 ≥ 1 次即可进候选、默认折叠单字改动并带一键扩词建议），支持预览全库待修命中、一键转入规则编辑器/模糊搜索词组或忽略（接口：`/api/v1/admin/rules/candidates`、`/rules/candidates/ignore`、`/rules/candidates/unignore`）。
 
@@ -512,6 +536,9 @@ nvidia-smi
 | **暂停 / 恢复手动 Qwen3 流水线** | 暂停：创建 `data\tmp_asr\PAUSE_QWEN3`；恢复：删除该文件后重跑 |
 | **单独强制重录某个 BV 的某一 P** | `.venv-qwen-asr` 跑 `scripts\qwen3_backfill.py --bvid <BV> --page <P> --force`（先设 `PYTORCH_CUDA_ALLOC_CONF`） |
 | **只补跑未打分分 P 的 GPU 声纹** | `.\.venv\Scripts\python.exe run.py score-voiceprints --limit 0`（优雅暂停：创建 `data\tmp_asr\PAUSE_SV`） |
+| **存量全库断点续跑升级至 Guard v2 声纹（并生成 FP16 缓存）** | `.\.venv\Scripts\python.exe run.py score-voiceprints --upgrade-v2 --limit 0`（优雅暂停：创建 `data\tmp_asr\PAUSE_SV`，重跑自动跳过已升级分 P） |
+| **利用本地 FP16 缓存秒级重判单分 P 声纹 / 设置场次覆盖** | 重判：`run.py score-voiceprints --bvid <BV> --page <P> --from-cache`<br>覆盖：`run.py set-voiceprint-override <BV> --page <P> --confirmed <成员> --rescore`（或 `POST /api/v1/admin/videos/{bvid}/{page}/voiceprint-override`） |
+| **导出并热应用声纹专用轻量上云补丁（零 FTS5 重建）** | 先部署接收端新版代码，再 `run.py export-delta --voiceprint-only --remote-manifest <remote.json> --out <sv.json.gz>` → 云端 `run.py apply-delta <sv.json.gz>` |
 | **按高置信声纹重算全库单播/团播标签** | 预览：`run.py tag-group-streams --dry-run` / 落库：`run.py tag-group-streams`（人工锁场次走 `PATCH /api/v1/admin/videos/{bvid}/scene`） |
 | **试算 / 重建全局直播场次映射索引** | 预览：`run.py rebuild-sessions --dry-run` / 落库：`run.py rebuild-sessions`（供下载服务只读 `v_session_manifest` 视图；人工合/拆场用 `run.py assign-session <BV> --pages ... --session-id ...`） |
 | **跑存量纯音乐与歌曲歌词物理清洗** | `.venv-qwen-asr` 跑 `scripts\clean_corpus_songs.py --limit 0 --log-file data\tmp_asr\song_clean.log`（优雅暂停：创建 `data\tmp_asr\PAUSE_SONG`） |
@@ -520,7 +547,7 @@ nvidia-smi
 | **跑一次 AI 错词巡检 / 根据我的改字更新错词表** | `.\.venv\Scripts\python.exe scripts\mine_correction_rules.py --ai-audit`（生成 `data\tmp_asr\ai_rule_audit.json` 后由 AI 分级评估 Tier 1/2/3 与 ASR 热词并提议更新） |
 | **扫描全库内置探针挖掘同音错词** | `.\.venv\Scripts\python.exe scripts\mine_correction_rules.py --min-hits 15` |
 | **预览并执行全库专有名词纠错** | 先 `run.py normalize-corpus --dry-run`，再 `run.py normalize-corpus` + `run.py optimize-db` |
-| **用人工校对样本校准声纹阈值** | 先 `scripts\calibrate_voiceprint.py`，确认提升后加 `--apply` |
+| **用人工校对样本校准声纹阈值** | 先 `scripts\calibrate_voiceprint.py` 只读评估，v2 需完整向量校准 |
 | **启动本地网页和 `/admin` 人工校对台** | `.\.venv\Scripts\python.exe run.py serve`（`Ctrl+C` 中止） |
 | **手动将本地字幕增量/校对改动热同步到云端** | `powershell -ExecutionPolicy Bypass -File scripts\sync_to_cloud.ps1 -SyncOnly`（每晚 21:00 `auto_sync.ps1` 亦会自动执行） |
 | **将已 push 到 GitHub 的前后端代码/公告发布上云** | `powershell -ExecutionPolicy Bypass -File scripts\deploy_code_only.ps1` |

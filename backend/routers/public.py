@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi.responses import StreamingResponse
 
 from sixiwanzi_corpus.config import AppConfig, PROJECT_ROOT
 from sixiwanzi_corpus.db import CorpusDB
@@ -76,11 +79,15 @@ def build_public_router(db: CorpusDB, cfg: AppConfig) -> APIRouter:
                 for m in cfg.members
             ],
             "site": {
-                "author_name": os.getenv("ZJ_AUTHOR_NAME", "M1NG"),
-                "author_bilibili_url": os.getenv("ZJ_AUTHOR_BILI_URL", ""),
+                "author_name": os.getenv("ZJ_AUTHOR_NAME", "番茄鸡蛋煮布丁"),
+                "author_bilibili_url": os.getenv(
+                    "ZJ_AUTHOR_BILI_URL", "https://space.bilibili.com/5304668"
+                ),
                 "github_url": os.getenv(
                     "ZJ_GITHUB_URL", "https://github.com/M1NGrr/SiXiWanZi-Database-Test"
                 ),
+                "full_db_download_url": os.getenv("ZJ_FULL_DB_DOWNLOAD_URL", ""),
+                "feedback_video_url": os.getenv("ZJ_FEEDBACK_VIDEO_URL", ""),
                 "upstream_author_name": "没品人类之一",
                 "upstream_author_url": "https://space.bilibili.com/396896138",
                 "upstream_repo_url": "https://github.com/RicojrH/zhijiang-database",
@@ -127,6 +134,8 @@ def build_public_router(db: CorpusDB, cfg: AppConfig) -> APIRouter:
         date_from: Optional[str] = Query(default=None, description="起始日期 YYYY-MM-DD"),
         date_to: Optional[str] = Query(default=None, description="截止日期 YYYY-MM-DD"),
         bvid: Optional[str] = Query(default=None, description="限定单个 BV 号"),
+        session_id: Optional[str] = Query(default=None, description="限定单个直播场次 session_id"),
+        part_page: Optional[int] = Query(default=None, ge=1, description="限定分 P 编号（配合 bvid 使用）"),
         context_lines: int = Query(default=0, ge=0, le=10, description="附带前后上下文字幕条数"),
         fuzzy: bool = Query(
             default=True,
@@ -153,6 +162,8 @@ def build_public_router(db: CorpusDB, cfg: AppConfig) -> APIRouter:
             date_from=date_from,
             date_to=date_to,
             bvid=bvid,
+            session_id=session_id,
+            part_page=part_page,
             include_hidden=False,  # 公网接口始终只返回 is_visible=1
             host_only=host_only,
             speaker_source=speaker_source,
@@ -163,6 +174,130 @@ def build_public_router(db: CorpusDB, cfg: AppConfig) -> APIRouter:
             offset=offset,
         )
         return search_svc.search(req)
+
+    @router.get("/search/grouped", summary="按直播场次聚合检索字幕（每场返回代表性命中样例）")
+    def search_grouped(
+        q: str = Query(default="", description="检索关键词（空格分隔多词 AND）"),
+        up_name: Optional[str] = Query(
+            default=None, description="UP 主简称过滤（支持逗号分隔多个及并行标签 团播）"
+        ),
+        scene_type: Optional[str] = Query(
+            default=None, pattern="^(all|solo|group)$"
+        ),
+        date_from: Optional[str] = Query(default=None, description="起始日期 YYYY-MM-DD"),
+        date_to: Optional[str] = Query(default=None, description="截止日期 YYYY-MM-DD"),
+        bvid: Optional[str] = Query(default=None, description="限定单个 BV 号"),
+        session_id: Optional[str] = Query(default=None, description="限定单个直播场次 session_id"),
+        fuzzy: bool = Query(default=True),
+        host_only: bool = Query(default=False),
+        speaker_source: Optional[str] = Query(
+            default=None, pattern="^(all|host|host_verified|external)$"
+        ),
+        sort: str = Query(default="date_desc", pattern="^(date_desc|date_asc|hits_desc)$"),
+        sample_size: int = Query(default=3, ge=1, le=10),
+        limit: int = Query(default=10, ge=1, le=50),
+        offset: int = Query(default=0, ge=0),
+    ) -> Dict[str, Any]:
+        up_list = [x.strip() for x in up_name.split(",") if x.strip()] if up_name else None
+        req = SearchQuery(
+            q=q,
+            up_names=up_list,
+            scene_type=scene_type,
+            date_from=date_from,
+            date_to=date_to,
+            bvid=bvid,
+            session_id=session_id,
+            include_hidden=False,
+            host_only=host_only,
+            speaker_source=speaker_source,
+            fuzzy=fuzzy,
+            sort=sort,
+            limit=limit,
+            offset=offset,
+        )
+        return search_svc.search_grouped(req, sample_size=sample_size)
+
+    @router.get("/search/export", summary="流式导出当前检索条件的完整字幕列表（UTF-8 BOM CSV）")
+    def export_search_csv(
+        q: str = Query(default=""),
+        up_name: Optional[str] = Query(default=None),
+        scene_type: Optional[str] = Query(default=None, pattern="^(all|solo|group)$"),
+        date_from: Optional[str] = Query(default=None),
+        date_to: Optional[str] = Query(default=None),
+        bvid: Optional[str] = Query(default=None),
+        session_id: Optional[str] = Query(default=None),
+        part_page: Optional[int] = Query(default=None, ge=1),
+        fuzzy: bool = Query(default=True),
+        host_only: bool = Query(default=False),
+        speaker_source: Optional[str] = Query(
+            default=None, pattern="^(all|host|host_verified|external)$"
+        ),
+        sort: str = Query(default="date_desc", pattern="^(date_desc|date_asc|relevance)$"),
+        label: Optional[str] = Query(default=None, max_length=64),
+    ) -> StreamingResponse:
+        up_list = [x.strip() for x in up_name.split(",") if x.strip()] if up_name else None
+        req = SearchQuery(
+            q=q,
+            up_names=up_list,
+            scene_type=scene_type,
+            date_from=date_from,
+            date_to=date_to,
+            bvid=bvid,
+            session_id=session_id,
+            part_page=part_page,
+            include_hidden=False,
+            host_only=host_only,
+            speaker_source=speaker_source,
+            fuzzy=fuzzy,
+            sort=sort,
+        )
+        max_rows = 50000
+        total, truncated, gen = search_svc.export_csv_chunks(req, max_rows=max_rows)
+        raw_label = (label or q or session_id or (up_name or "") or "全部").strip()
+        safe_label = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", raw_label)[:48] or "全部"
+        exported_n = min(total, max_rows)
+        filename = f"四禧丸子字幕_{safe_label}_{exported_n}条.csv"
+        ascii_fallback = f"sixiwanzi_subtitles_{exported_n}.csv"
+        headers = {
+            "Content-Disposition": (
+                f'attachment; filename="{ascii_fallback}"; '
+                f"filename*=UTF-8''{quote(filename)}"
+            ),
+            "X-Export-Total": str(total),
+            "X-Export-Count": str(exported_n),
+            "X-Export-Truncated": "1" if truncated else "0",
+            "Access-Control-Expose-Headers": "X-Export-Total, X-Export-Count, X-Export-Truncated, Content-Disposition",
+            "Cache-Control": "no-store",
+        }
+        return StreamingResponse(gen, media_type="text/csv; charset=utf-8", headers=headers)
+
+    @router.get("/sessions", summary="按开播时间浏览已收录直播场次（供首页「最近直播」与场次搜索）")
+    def list_sessions(
+        up_name: Optional[str] = Query(default=None),
+        q: Optional[str] = Query(default=None),
+        scene_type: Optional[str] = Query(default=None, pattern="^(solo|group)$"),
+        limit: int = Query(default=32, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+    ) -> Dict[str, Any]:
+        return search_svc.list_sessions(
+            up_name=up_name,
+            q=q,
+            scene_type=scene_type,
+            limit=limit,
+            offset=offset,
+        )
+
+    @router.get("/sessions/catalog", summary="全量可见直播场次的轻量目录（供前端筛选弹窗 0ms 联想）")
+    def session_catalog(response: Response) -> Dict[str, Any]:
+        response.headers["Cache-Control"] = "public, max-age=120"
+        return search_svc.get_session_catalog()
+
+    @router.get("/sessions/{session_id}", summary="获取单场直播元信息与全部分段列表")
+    def session_detail(session_id: str) -> Dict[str, Any]:
+        detail = search_svc.get_session_detail(session_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail=f"未找到直播场次: {session_id}")
+        return detail
 
     @router.get("/videos", summary="浏览已收录直播回放分 P 列表")
     def list_videos(
@@ -185,7 +320,7 @@ def build_public_router(db: CorpusDB, cfg: AppConfig) -> APIRouter:
         page: int = Query(default=1, ge=1),
         start_sec: Optional[float] = Query(default=None, ge=0.0),
         end_sec: Optional[float] = Query(default=None, ge=0.0),
-        limit: int = Query(default=200, ge=1, le=1000),
+        limit: int = Query(default=200, ge=1, le=15000),
     ) -> Dict[str, Any]:
         return search_svc.get_subtitle_window(
             bvid=bvid,
