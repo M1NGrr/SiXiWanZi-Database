@@ -3,304 +3,1295 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#F6F5F1" />
+  <script>
+    (() => {
+      const key = 'sixiwanzi.editorial.theme';
+      const page = document.documentElement;
+      const meta = document.querySelector('meta[name="theme-color"]');
+      function apply(theme) {
+        page.dataset.theme = theme;
+        if (meta) meta.content = theme === 'dark' ? '#161618' : '#F6F5F1';
+      }
+      let theme = 'light';
+      try { if (localStorage.getItem(key) === 'dark') theme = 'dark'; } catch {}
+      apply(theme);
+      document.addEventListener('DOMContentLoaded', () => {
+        const btn = document.getElementById('themeToggle');
+        if (!btn) return;
+        const label = btn.querySelector('span');
+        function sync() {
+          const isDark = page.dataset.theme === 'dark';
+          if (label) label.textContent = isDark ? '浅色' : '深色';
+          btn.setAttribute('aria-label', '切换到' + (isDark ? '浅色' : '深色') + '模式');
+        }
+        sync();
+        btn.addEventListener('click', () => {
+          const next = page.dataset.theme === 'dark' ? 'light' : 'dark';
+          apply(next);
+          sync();
+          try { localStorage.setItem(key, next); } catch {}
+        });
+      });
+    })();
+  </script>
   <title>四禧丸子直播语料库 · 本地后台校对与运维台</title>
   <style>
     :root {
-      --bg: #f4f6f9;
-      --surface: #ffffff;
-      --border: #e5e7eb;
-      --text: #111827;
-      --muted: #6b7280;
-      --primary: #2563eb;
-      --primary-soft: #eff6ff;
-      --ok: #059669;
-      --ok-soft: #ecfdf5;
-      --warn: #d97706;
-      --warn-soft: #fffbeb;
-      --danger: #dc2626;
-      --danger-soft: #fef2f2;
-      --purple: #6d28d9;
-      --purple-soft: #f5f3ff;
+      --paper: #f6f5f1;
+      --bg: var(--paper);
+      --surface: #fffefa;
+      --band: #eeede7;
+      --ink: #191917;
+      --text: var(--ink);
+      --muted: #686863;
+      --border: rgba(25, 25, 23, 0.16);
+      --rule: rgba(25, 25, 23, 0.48);
+      --primary: #191917;
+      --primary-hover: #33332f;
+      --primary-ink: #f6f5f1;
+      --primary-soft: #eeede7;
+      --accent-link: #191917;
+      --ok: #246a3b;
+      --ok-soft: #edf7f0;
+      --ok-border: #a6d5b5;
+      --warn: #8c5a00;
+      --warn-soft: #fdf6e2;
+      --warn-border: #e4c472;
+      --danger: #a62634;
+      --danger-soft: #fdf0f1;
+      --danger-border: #e7a9b0;
+      --purple: #554275;
+      --purple-soft: #f1edf8;
+      --purple-border: #cfc4e3;
+      --mono: Consolas, "SFMono-Regular", ui-monospace, Menlo, monospace;
+      --ribbon: linear-gradient(90deg, #a1d29a 25%, #e3ba09 25% 50%, #a7c9d3 50% 75%, #e38691 75%);
+      --ease: cubic-bezier(.19, .78, .19, 1);
+      scrollbar-gutter: stable;
     }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --paper: #161618;
+      --bg: var(--paper);
+      --surface: #1e1f22;
+      --band: #26272c;
+      --ink: #efece6;
+      --text: var(--ink);
+      --muted: #a1a1aa;
+      --border: rgba(239, 236, 230, 0.18);
+      --rule: rgba(239, 236, 230, 0.46);
+      --primary: #efece6;
+      --primary-hover: #d8d4cb;
+      --primary-ink: #161618;
+      --primary-soft: #2c2d33;
+      --accent-link: #efece6;
+      --ok: #79cc95;
+      --ok-soft: rgba(121, 204, 149, 0.14);
+      --ok-border: rgba(121, 204, 149, 0.40);
+      --warn: #ebbf59;
+      --warn-soft: rgba(235, 191, 89, 0.14);
+      --warn-border: rgba(235, 191, 89, 0.40);
+      --danger: #f0828b;
+      --danger-soft: rgba(240, 130, 139, 0.14);
+      --danger-border: rgba(240, 130, 139, 0.42);
+      --purple: #c6b5e8;
+      --purple-soft: rgba(198, 181, 232, 0.15);
+      --purple-border: rgba(198, 181, 232, 0.36);
+    }
+
     * { box-sizing: border-box; }
     body {
       margin: 0;
       background: var(--bg);
       color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-family: Arial, "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.5;
     }
-    header { background: var(--surface); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 30; }
+    h1, h2, h3, p { margin-top: 0; }
+    h3 { font-size: 16px; font-weight: 600; letter-spacing: 0.03em; }
+    code {
+      font-family: var(--mono);
+      font-size: 0.9em;
+      background: var(--band);
+      padding: 1px 5px;
+      border-radius: 2px;
+      border: 1px solid var(--border);
+    }
+    :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+    /* Sticky Editorial Header */
+    header {
+      background: var(--paper);
+      border-bottom: 1px solid var(--rule);
+      position: sticky;
+      top: 0;
+      z-index: 30;
+    }
+    header::before {
+      content: "";
+      display: block;
+      height: 3px;
+      background: var(--ribbon);
+    }
     .header-inner {
-      max-width: 1240px; margin: 0 auto; padding: 13px 20px;
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+      max-width: 1260px;
+      margin: 0 auto;
+      padding: 13px 22px 11px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
     }
-    .brand { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-    .brand h1 { margin: 0; font-size: 18px; font-weight: 700; }
-    .brand span { font-size: 12px; color: var(--muted); }
-    .brand a { color: var(--primary); text-decoration: none; }
-    .brand a:hover { text-decoration: underline; }
-    .stat-pills { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; }
-    .pill { padding: 4px 10px; border-radius: 999px; background: #f3f4f6; color: #374151; font-weight: 500; }
-    .pill.ok { background: var(--ok-soft); color: var(--ok); }
-    .pill.warn { background: var(--warn-soft); color: var(--warn); cursor: pointer; }
-    .tabs { max-width: 1240px; margin: 0 auto; padding: 0 20px; display: flex; gap: 4px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .brand-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 11px;
+    }
+    .brand-mark {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      color: var(--ink);
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      padding-left: 12px;
+      border-left: 1px solid var(--rule);
+      line-height: 1.25;
+    }
+    .brand-tag {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      padding: 2px 6px;
+      border: 1px solid var(--rule);
+      color: var(--muted);
+      border-radius: 2px;
+    }
+    .brand-links {
+      font-size: 12px;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .brand-links a {
+      color: var(--ink);
+      text-decoration: none;
+      border-bottom: 1px solid var(--border);
+      transition: border-color .15s;
+    }
+    .brand-links a:hover { border-color: var(--ink); }
+
+    .header-right {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .stat-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      font-size: 12px;
+    }
+    .pill {
+      padding: 4px 9px;
+      border-radius: 2px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-weight: 500;
+      font-size: 12px;
+      line-height: 1.3;
+    }
+    .pill.ok {
+      background: var(--ok-soft);
+      color: var(--ok);
+      border-color: var(--ok-border);
+    }
+    .pill.warn {
+      background: var(--warn-soft);
+      color: var(--warn);
+      border-color: var(--warn-border);
+      cursor: pointer;
+    }
+
+    #themeToggle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 30px;
+      padding: 0 11px;
+      border: 1px solid var(--rule);
+      border-radius: 2px;
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 12px;
+      letter-spacing: 0.05em;
+      cursor: pointer;
+      transition: background .15s, color .15s, border-color .15s;
+    }
+    #themeToggle:hover {
+      background: var(--ink);
+      color: var(--paper);
+      border-color: var(--ink);
+    }
+    #themeToggle svg {
+      width: 14px;
+      height: 14px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.7;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    #themeToggle .sun, :root[data-theme="dark"] #themeToggle .moon { display: none; }
+    :root[data-theme="dark"] #themeToggle .sun { display: block; }
+
+    /* Navigation Tabs */
+    .tabs {
+      max-width: 1260px;
+      margin: 0 auto;
+      padding: 0 22px;
+      display: flex;
+      gap: 2px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      border-top: 1px solid var(--border);
+    }
+    .tabs::-webkit-scrollbar { display: none; }
     .tab-btn {
-      background: transparent; border: none; border-bottom: 2px solid transparent;
-      padding: 10px 15px; font-size: 14px; font-weight: 600; color: var(--muted); cursor: pointer;
+      background: transparent;
+      border: none;
+      border-bottom: 2px solid transparent;
+      padding: 10px 14px;
+      font-size: 13.5px;
+      font-weight: 500;
+      letter-spacing: 0.03em;
+      color: var(--muted);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: color .15s, border-color .15s, background .15s;
     }
-    .tab-btn.active { color: var(--primary); border-bottom-color: var(--primary); }
-    .container { max-width: 1240px; margin: 18px auto 72px; padding: 0 20px; }
+    .tab-btn:hover { color: var(--ink); }
+    .tab-btn.active {
+      color: var(--ink);
+      font-weight: 600;
+      border-bottom-color: var(--ink);
+    }
+
+    .container {
+      max-width: 1260px;
+      margin: 20px auto 80px;
+      padding: 0 22px;
+    }
     .panel {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
-      padding: 16px 18px; margin-bottom: 14px; box-shadow: 0 1px 3px rgba(0,0,0,0.03);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      padding: 16px 18px;
+      margin-bottom: 14px;
     }
-    .search-bar { display: flex; gap: 10px; flex-wrap: wrap; }
+    .rule-editor-panel {
+      border-color: var(--rule);
+      background: color-mix(in srgb, var(--band) 35%, var(--surface));
+    }
+
+    /* Unified Mode Strip (Search + Review Queues) */
+    .mode-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      padding-bottom: 12px;
+      margin-bottom: 12px;
+      border-bottom: 1px dashed var(--border);
+    }
+    .mode-strip-label {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-right: 2px;
+      white-space: nowrap;
+    }
+    .mode-pill {
+      padding: 5px 11px;
+      border-radius: 2px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 12.5px;
+      font-weight: 500;
+      letter-spacing: 0.02em;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background .15s, color .15s, border-color .15s;
+    }
+    .mode-pill:hover {
+      color: var(--ink);
+      border-color: var(--rule);
+      background: var(--band);
+    }
+    .mode-pill.active {
+      background: var(--ink);
+      color: var(--paper);
+      border-color: var(--ink);
+      font-weight: 600;
+    }
+    .mode-hint {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* Search Bar */
+    .search-bar {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      position: relative;
+    }
+    .search-input-wrap {
+      flex: 1;
+      min-width: 260px;
+      position: relative;
+      display: flex;
+    }
+    .search-input-wrap::after {
+      content: "";
+      position: absolute;
+      left: 1px;
+      right: 1px;
+      bottom: -3px;
+      height: 3px;
+      background: var(--ribbon);
+      opacity: 0.72;
+      transition: opacity .2s, height .2s, bottom .2s;
+      pointer-events: none;
+    }
+    .search-input-wrap:focus-within::after {
+      opacity: 1;
+      height: 4px;
+      bottom: -4px;
+    }
     .search-bar input[type="text"] {
-      flex: 1; min-width: 260px; padding: 10px 14px; font-size: 15px;
-      border: 1px solid #d1d5db; border-radius: 8px; outline: none;
+      flex: 1;
+      width: 100%;
+      padding: 10px 14px;
+      font-size: 15px;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--rule);
+      border-radius: 2px;
+      outline: none;
+      transition: border-color .15s;
     }
-    .search-bar input[type="text"]:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37,99,235,0.12); }
+    .search-bar input[type="text"]::placeholder { color: var(--muted); }
+    .search-bar input[type="text"]:focus {
+      border-color: var(--ink);
+    }
+
+    /* Buttons */
     button.btn {
-      padding: 8px 14px; border-radius: 8px; border: 1px solid var(--primary);
-      background: var(--primary); color: #fff; font-size: 13.5px; font-weight: 600; cursor: pointer;
+      padding: 8px 15px;
+      border-radius: 2px;
+      border: 1px solid var(--primary);
+      background: var(--primary);
+      color: var(--primary-ink);
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      cursor: pointer;
+      transition: background .15s, color .15s, border-color .15s;
     }
-    button.btn:hover { background: #1d4ed8; }
-    button.btn.sec { background: #fff; color: #374151; border-color: #d1d5db; font-weight: 500; }
-    button.btn.sec:hover { background: #f9fafb; }
-    button.btn.ok { background: var(--ok); border-color: var(--ok); color: #fff; }
-    button.btn.ok:hover { background: #047857; }
-    button.btn.danger { background: #fff; color: var(--danger); border-color: #fecaca; }
-    button.btn.danger:hover { background: var(--danger-soft); }
-    button.btn.sm { padding: 4px 10px; font-size: 12px; border-radius: 6px; }
-    button.btn:disabled { opacity: 0.45; cursor: not-allowed; }
-    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
+    button.btn:hover {
+      background: var(--primary-hover);
+      border-color: var(--primary-hover);
+    }
+    button.btn.sec {
+      background: var(--surface);
+      color: var(--ink);
+      border-color: var(--rule);
+      font-weight: 500;
+    }
+    button.btn.sec:hover {
+      background: var(--band);
+      border-color: var(--ink);
+    }
+    button.btn.ok {
+      background: var(--ok);
+      border-color: var(--ok);
+      color: #fff;
+    }
+    :root[data-theme="dark"] button.btn.ok { color: #0e1c13; }
+    button.btn.ok:hover { filter: brightness(0.92); }
+    button.btn.danger {
+      background: var(--surface);
+      color: var(--danger);
+      border-color: var(--danger-border);
+      font-weight: 500;
+    }
+    button.btn.danger:hover {
+      background: var(--danger-soft);
+      border-color: var(--danger);
+    }
+    button.btn.sm {
+      padding: 4px 10px;
+      font-size: 12px;
+      border-radius: 2px;
+    }
+    button.btn:disabled { opacity: 0.42; cursor: not-allowed; }
+
+    /* Member Chips */
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-top: 14px;
+      align-items: center;
+    }
     .chip {
-      padding: 5px 12px; border-radius: 999px; border: 1px solid #d1d5db;
-      background: #fff; font-size: 13px; cursor: pointer; color: #374151;
+      --tone: var(--ink);
+      padding: 5px 12px;
+      border-radius: 2px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 13px;
+      cursor: pointer;
+      color: var(--ink);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: border-color .15s, background .15s, box-shadow .15s;
     }
-    .chip.active { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); font-weight: 600; }
+    .chip[data-up="沐霂"] { --tone: #a1d29a; }
+    .chip[data-up="又一"] { --tone: #e3ba09; }
+    .chip[data-up="恬豆"] { --tone: #a7c9d3; }
+    .chip[data-up="梨安"] { --tone: #e38691; }
+    .chip[data-up]:not([data-up=""])::before {
+      content: "";
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--tone);
+      flex: none;
+    }
+    .chip:hover {
+      border-color: var(--rule);
+      box-shadow: inset 0 -2px var(--tone);
+    }
+    .chip.active {
+      border-color: var(--ink);
+      background: var(--ink);
+      color: var(--paper);
+      font-weight: 600;
+    }
+    .chip[data-up]:not([data-up=""]).active {
+      background: color-mix(in srgb, var(--tone) 32%, var(--surface));
+      color: var(--ink);
+      border-color: var(--rule);
+      box-shadow: inset 0 -3px var(--tone);
+    }
+    :root[data-theme="dark"] .chip[data-up]:not([data-up=""]).active {
+      background: color-mix(in srgb, var(--tone) 26%, var(--surface));
+      color: var(--ink);
+    }
+
+    .filter-caption { min-width: 6.5em; font-size: 13px; color: var(--muted); }
+    .review-range { display: inline-flex; align-items: center; gap: 6px; }
+    .review-range input { width: 82px; }
+
+    /* Filter Controls & Form Elements */
     .filters-row {
-      display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; align-items: center;
-      font-size: 13px; color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 12px;
+      margin-top: 12px;
+      align-items: center;
+      font-size: 13px;
+      color: var(--muted);
     }
-    .filters-row select, .filters-row input[type="text"], .filters-row input[type="date"], .filters-row input[type="number"] {
-      padding: 6px 9px; border: 1px solid #d1d5db; border-radius: 6px;
-      font-size: 13px; background: #fff; color: var(--text);
+    .filters-row select,
+    .filters-row input[type="text"],
+    .filters-row input[type="date"],
+    .filters-row input[type="number"],
+    .editorial-input {
+      padding: 6px 9px;
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      font-size: 13px;
+      background: var(--surface);
+      color: var(--ink);
+      font-family: inherit;
+      transition: border-color .15s;
     }
-    .toolbar { display: flex; justify-content: space-between; align-items: center; margin: 8px 0 12px; font-size: 13px; color: var(--muted); flex-wrap: wrap; gap: 8px; }
+    .filters-row select:focus,
+    .filters-row input:focus,
+    .editorial-input:focus {
+      outline: none;
+      border-color: var(--ink);
+    }
+    input[type="checkbox"] { accent-color: var(--ink); }
+
+    .toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin: 10px 0 12px;
+      font-size: 13px;
+      color: var(--muted);
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .toolbar input[type="number"] {
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border);
+      border-radius: 2px;
+    }
+
+    /* Subtitle Cards */
     .card {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
-      padding: 13px 16px; margin-bottom: 10px; transition: border-color .15s, background .15s;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--rule);
+      border-radius: 2px;
+      padding: 13px 16px;
+      margin-bottom: 10px;
+      transition: border-color .15s, background .15s;
     }
-    .card.is-selected { border-color: var(--primary); background: #f8fbff; }
-    .card.is-external { border-left: 4px solid #cbd5e1; }
-    .card-meta { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; font-size: 12.5px; color: var(--muted); margin-bottom: 8px; }
-    .badge { padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 12px; display: inline-flex; align-items: center; gap: 4px; }
-    .badge.up { background: var(--primary-soft); color: var(--primary); }
-    .badge.time { background: #f3f4f6; color: #111827; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-    .badge.src-host { background: var(--src-bg, #eff6ff); color: var(--src-ink, #1d4ed8); border: 1px solid var(--src-color, #bfdbfe); }
-    .badge.src-mixed { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
-    .badge.src-external { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
-    .badge.src-unknown { background: #f9fafb; color: #6b7280; border: 1px dashed #d1d5db; }
-    .badge.lock { background: var(--ok-soft); color: var(--ok); font-weight: 600; }
-    .badge.sim { background: #f8fafc; color: #475569; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; border: 1px solid #e2e8f0; }
-    .sub-text { font-size: 16px; line-height: 1.65; color: #0f172a; word-break: break-word; }
-    mark { background: #fef08a; color: #111827; padding: 0 2px; border-radius: 3px; }
+    .card:hover { border-color: var(--rule); }
+    .card.is-selected {
+      border-color: var(--ink);
+      border-left-color: var(--ink);
+      background: color-mix(in srgb, var(--band) 55%, var(--surface));
+    }
+    .card.is-external {
+      border-left: 3px dashed var(--muted);
+      background: color-mix(in srgb, var(--band) 32%, var(--surface));
+    }
+    .card-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      align-items: center;
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+    .sub-id-tag {
+      font-size: 11.5px;
+      font-family: var(--mono);
+      color: var(--muted);
+    }
+    .badge {
+      padding: 2px 7px;
+      border-radius: 2px;
+      font-weight: 600;
+      font-size: 11.5px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      line-height: 1.4;
+    }
+    .badge.up {
+      background: var(--band);
+      color: var(--ink);
+      border: 1px solid var(--border);
+    }
+    .badge.time {
+      background: var(--band);
+      color: var(--ink);
+      font-family: var(--mono);
+      border: 1px solid var(--border);
+      font-weight: 500;
+    }
+    .badge.src-host {
+      background: var(--src-bg, var(--band));
+      color: var(--src-ink, var(--ink));
+      border: 1px solid var(--src-color, var(--border));
+    }
+    :root[data-theme="dark"] .badge.src-host {
+      background: color-mix(in srgb, var(--src-color, #94a3b8) 18%, var(--surface));
+      color: color-mix(in srgb, var(--src-color, #efece6) 72%, #ffffff);
+      border-color: color-mix(in srgb, var(--src-color, #94a3b8) 52%, transparent);
+    }
+    .badge.src-mixed {
+      background: var(--warn-soft);
+      color: var(--warn);
+      border: 1px solid var(--warn-border);
+    }
+    .badge.src-external {
+      background: var(--band);
+      color: var(--muted);
+      border: 1px solid var(--border);
+    }
+    .badge.src-unknown {
+      background: transparent;
+      color: var(--muted);
+      border: 1px dashed var(--rule);
+    }
+    .badge.lock {
+      background: var(--ok-soft);
+      color: var(--ok);
+      border: 1px solid var(--ok-border);
+      font-weight: 600;
+    }
+    .badge.sim {
+      background: transparent;
+      color: var(--muted);
+      font-family: var(--mono);
+      font-weight: 500;
+      border: 1px solid var(--border);
+    }
+    .badge-sev-high {
+      background: var(--danger-soft);
+      color: var(--danger);
+      border: 1px solid var(--danger-border);
+    }
+    .badge-sev-mid {
+      background: var(--warn-soft);
+      color: var(--warn);
+      border: 1px solid var(--warn-border);
+    }
+    .badge-sev-page {
+      background: var(--warn-soft);
+      color: var(--warn);
+      border: 1px solid var(--warn-border);
+    }
+
+    .sub-text {
+      font-size: 16px;
+      line-height: 1.65;
+      color: var(--ink);
+      word-break: break-word;
+    }
+    mark {
+      background: #fae994;
+      color: #191917;
+      padding: 0 2px;
+      border-radius: 1px;
+    }
+    :root[data-theme="dark"] mark {
+      background: #e3ba09;
+      color: #141416;
+    }
+
     .card-foot {
-      margin-top: 9px; display: flex; flex-wrap: wrap; justify-content: space-between;
-      align-items: center; gap: 8px; font-size: 12px; color: var(--muted);
+      margin-top: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
     }
-    .card-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .card-actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
     .link-btn {
-      background: none; border: none; color: var(--primary); cursor: pointer;
-      padding: 2px 4px; font-size: 12.5px; text-decoration: none;
+      background: none;
+      border: none;
+      border-bottom: 1px solid transparent;
+      color: var(--ink);
+      cursor: pointer;
+      padding: 2px 3px;
+      font-size: 12.5px;
+      text-decoration: none;
+      transition: border-color .15s, opacity .15s;
     }
-    .link-btn:hover { text-decoration: underline; }
+    .link-btn:hover {
+      border-bottom-color: var(--ink);
+    }
+
+    /* Quick Speaker Strip */
     .quick-spk-bar {
-      display: flex; flex-wrap: wrap; gap: 5px; align-items: center;
-      margin-top: 8px; padding-top: 8px; border-top: 1px dashed #e5e7eb;
-      font-size: 12px; color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      align-items: center;
+      margin-top: 9px;
+      padding-top: 9px;
+      border-top: 1px dashed var(--border);
+      font-size: 12px;
+      color: var(--muted);
     }
     .qspk-btn {
-      padding: 3px 8px; border-radius: 999px; border: 1px solid #d1d5db;
-      background: #fff; color: #374151; font-size: 11.5px; cursor: pointer; font-weight: 500;
+      padding: 3px 9px;
+      border-radius: 2px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 11.5px;
+      cursor: pointer;
+      font-weight: 500;
+      transition: background .12s, border-color .12s, color .12s;
     }
-    .qspk-btn:hover { background: #f3f4f6; border-color: #9ca3af; }
-    .qspk-btn.is-cur { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); font-weight: 700; }
+    .qspk-btn:hover {
+      background: var(--band);
+      border-color: var(--rule);
+    }
+    .qspk-btn.is-cur {
+      border-color: var(--ink);
+      background: var(--ink);
+      color: var(--paper);
+      font-weight: 600;
+    }
+    .qspk-btn.is-accent {
+      border-color: var(--rule);
+      color: var(--ink);
+      font-weight: 600;
+    }
+    .qspk-btn.is-danger {
+      border-color: var(--danger-border);
+      color: var(--danger);
+    }
+    .qspk-btn.is-danger:hover {
+      background: var(--danger-soft);
+      border-color: var(--danger);
+    }
+
+    /* Inline Editor & Context Drawer */
     .edit-box {
-      margin-top: 10px; padding: 12px; background: #f8fafc;
-      border: 1px solid #cbd5e1; border-radius: 8px;
+      margin-top: 10px;
+      padding: 12px;
+      background: var(--band);
+      border: 1px solid var(--rule);
+      border-radius: 2px;
     }
     .edit-box textarea {
-      width: 100%; min-height: 58px; padding: 8px 10px; font-size: 14.5px; line-height: 1.5;
-      border: 1px solid #cbd5e1; border-radius: 6px; font-family: inherit; resize: vertical;
+      width: 100%;
+      min-height: 58px;
+      padding: 8px 10px;
+      font-size: 14.5px;
+      line-height: 1.5;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--rule);
+      border-radius: 2px;
+      font-family: inherit;
+      resize: vertical;
     }
-    .edit-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; font-size: 12.5px; }
-    .edit-row select, .edit-row input {
-      padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12.5px; background: #fff;
+    .edit-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-top: 8px;
+      font-size: 12.5px;
+      color: var(--muted);
     }
+    .edit-row select,
+    .edit-row input {
+      padding: 5px 8px;
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      font-size: 12.5px;
+      background: var(--surface);
+      color: var(--ink);
+    }
+
     .ctx-box {
-      margin-top: 10px; padding: 10px 12px; background: #f8fafc;
-      border-left: 3px solid #cbd5e1; border-radius: 6px; font-size: 13px; line-height: 1.6;
+      margin-top: 10px;
+      padding: 10px 12px;
+      background: color-mix(in srgb, var(--band) 52%, var(--surface));
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--ink);
+      border-radius: 2px;
+      font-size: 13px;
+      line-height: 1.6;
     }
     .ctx-toolbar {
-      display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
-      margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid #e2e8f0; font-size: 12px; color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      margin-bottom: 8px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
     }
     .ctx-line {
-      display: flex; gap: 8px; padding: 4px 6px; align-items: center; border-radius: 5px;
+      display: flex;
+      gap: 8px;
+      padding: 4px 6px;
+      align-items: center;
+      border-radius: 2px;
     }
-    .ctx-line:hover { background: #eef2f7; }
-    .ctx-line.hit { font-weight: 600; color: var(--primary); background: #eff6ff; }
-    .ctx-ts { color: var(--muted); font-family: monospace; min-width: 62px; font-size: 12px; }
+    .ctx-line:hover { background: var(--band); }
+    .ctx-line.hit {
+      font-weight: 600;
+      color: var(--ink);
+      background: color-mix(in srgb, var(--ink) 8%, var(--surface));
+      box-shadow: inset 2px 0 var(--ink);
+    }
+    .ctx-ts {
+      color: var(--muted);
+      font-family: var(--mono);
+      min-width: 62px;
+      font-size: 12px;
+    }
     .ctx-content { flex: 1; min-width: 0; }
+
+    /* Sticky Batch Bar */
     .batch-bar {
-      position: sticky; top: 96px; z-index: 20;
-      background: #0f172a; color: #f8fafc; border-radius: 10px;
-      padding: 10px 14px; margin-bottom: 12px;
-      display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;
-      box-shadow: 0 6px 18px rgba(15, 23, 42, 0.22);
+      position: sticky;
+      top: 106px;
+      z-index: 20;
+      background: var(--ink);
+      color: var(--paper);
+      border: 1px solid var(--ink);
+      border-radius: 3px;
+      padding: 10px 14px;
+      margin-bottom: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      justify-content: space-between;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
     }
-    .batch-bar .qspk-btn { background: #1e293b; color: #f8fafc; border-color: #475569; }
-    .batch-bar .qspk-btn:hover { background: #334155; border-color: #94a3b8; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+    .batch-bar .batch-label {
+      font-size: 12px;
+      opacity: 0.72;
+    }
+    .batch-bar .qspk-btn {
+      background: transparent;
+      color: var(--paper);
+      border-color: color-mix(in srgb, var(--paper) 34%, transparent);
+    }
+    .batch-bar .qspk-btn:hover {
+      background: color-mix(in srgb, var(--paper) 16%, transparent);
+      border-color: var(--paper);
+    }
+    .batch-bar .qspk-btn.is-batch-reseg {
+      border-color: #a7c9d3;
+      color: #a7c9d3;
+    }
+    :root[data-theme="dark"] .batch-bar .qspk-btn.is-batch-reseg {
+      border-color: #2c6475;
+      color: #161618;
+      background: #a7c9d3;
+    }
+    .batch-bar .qspk-btn.is-batch-del {
+      border-color: #e38691;
+      color: #f6b3bb;
+    }
+    :root[data-theme="dark"] .batch-bar .qspk-btn.is-batch-del {
+      border-color: #a62634;
+      color: #a62634;
+    }
+
+    /* Grids & Tables */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 16px;
+    }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
-    th { background: #f9fafb; font-weight: 600; color: #374151; }
-    .diff-old { color: #b91c1c; background: #fef2f2; padding: 1px 5px; border-radius: 4px; text-decoration: line-through; }
-    .diff-new { color: #047857; background: #ecfdf5; padding: 1px 5px; border-radius: 4px; font-weight: 600; }
+    th, td {
+      text-align: left;
+      padding: 9px 11px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: var(--band);
+      font-weight: 600;
+      color: var(--ink);
+      font-size: 12.5px;
+      letter-spacing: 0.02em;
+    }
+    tbody tr:hover td {
+      background: color-mix(in srgb, var(--band) 40%, transparent);
+    }
+
+    .diff-old {
+      color: var(--danger);
+      background: var(--danger-soft);
+      padding: 1px 5px;
+      border-radius: 2px;
+      text-decoration: line-through;
+    }
+    .diff-new {
+      color: var(--ok);
+      background: var(--ok-soft);
+      padding: 1px 5px;
+      border-radius: 2px;
+      font-weight: 600;
+    }
+    .preview-sample-row {
+      padding: 6px 0;
+      border-bottom: 1px dashed var(--border);
+      font-size: 13px;
+    }
     .code-inline {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 12px; background: #f1f5f9; color: #0f172a; padding: 2px 6px;
-      border-radius: 5px; word-break: break-all; display: inline-block;
+      font-family: var(--mono);
+      font-size: 12px;
+      background: var(--band);
+      color: var(--ink);
+      padding: 2px 6px;
+      border-radius: 2px;
+      border: 1px solid var(--border);
+      word-break: break-all;
+      display: inline-block;
     }
     .probe-list { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
     .probe-tag {
-      font-size: 11.5px; padding: 1px 7px; border-radius: 999px;
-      background: #eff6ff; color: #1d4ed8; border: 1px solid #dbeafe;
+      font-size: 11.5px;
+      padding: 1px 7px;
+      border-radius: 2px;
+      background: var(--band);
+      color: var(--ink);
+      border: 1px solid var(--border);
     }
     .fuzzy-tag {
-      font-size: 12px; padding: 2px 8px; border-radius: 999px;
-      background: #f5f3ff; color: #6d28d9; border: 1px solid #ddd6fe;
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 2px;
+      background: var(--purple-soft);
+      color: var(--purple);
+      border: 1px solid var(--purple-border);
     }
+
+    /* Rule Editor Form */
     .rule-form-grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 10px; margin-top: 10px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+      margin-top: 10px;
     }
-    .rule-field { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--muted); }
-    .rule-field input, .rule-field select, .rule-field textarea {
-      padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 6px;
-      font-size: 13px; color: var(--text); background: #fff; font-family: inherit;
+    .rule-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .rule-field input,
+    .rule-field select,
+    .rule-field textarea {
+      padding: 7px 9px;
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      font-size: 13px;
+      color: var(--ink);
+      background: var(--surface);
+      font-family: inherit;
+    }
+    .rule-field input:focus,
+    .rule-field select:focus,
+    .rule-field textarea:focus {
+      outline: none;
+      border-color: var(--ink);
     }
     .rule-field textarea { min-height: 58px; resize: vertical; }
-    .rule-field .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+    .rule-field .mono { font-family: var(--mono); font-size: 12.5px; }
+
+    /* Log Console */
     .log-box {
-      background: #0f172a; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 12px; line-height: 1.55; padding: 12px; border-radius: 8px;
-      max-height: 320px; overflow-y: auto; white-space: pre-wrap;
+      background: #141518;
+      color: #e4e2da;
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.55;
+      padding: 12px 14px;
+      border-radius: 2px;
+      max-height: 320px;
+      overflow-y: auto;
+      white-space: pre-wrap;
     }
     .qr-wrap { display: flex; gap: 16px; align-items: center; margin-top: 12px; }
-    .qr-wrap img { width: 168px; height: 168px; border: 1px solid var(--border); border-radius: 8px; padding: 6px; background: #fff; }
+    .qr-wrap img {
+      width: 168px;
+      height: 168px;
+      border: 1px solid var(--rule);
+      border-radius: 2px;
+      padding: 6px;
+      background: #fff;
+    }
+
     .hidden { display: none !important; }
     .empty { text-align: center; padding: 36px 16px; color: var(--muted); }
+
+    /* Toast */
     .toast {
-      position: fixed; right: 20px; bottom: 20px; z-index: 99;
-      background: #0f172a; color: #fff; padding: 10px 16px; border-radius: 8px;
-      font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,0.22);
+      position: fixed;
+      right: 22px;
+      bottom: 22px;
+      z-index: 99;
+      background: var(--ink);
+      color: var(--paper);
+      border: 1px solid var(--rule);
+      padding: 10px 16px;
+      border-radius: 2px;
+      font-size: 13px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
       transition: opacity .2s;
     }
-    .toast.err { background: var(--danger); }
+    .toast.err {
+      background: var(--danger);
+      color: #fff;
+      border-color: var(--danger);
+    }
+    :root[data-theme="dark"] .toast.err { color: #161618; }
+
+    /* Modal */
     .modal-backdrop {
-      position: fixed; inset: 0; z-index: 80;
-      background: rgba(15, 23, 42, 0.52);
-      display: flex; align-items: center; justify-content: center;
+      position: fixed;
+      inset: 0;
+      z-index: 80;
+      background: rgba(20, 18, 16, 0.56);
+      display: flex;
+      align-items: center;
+      justify-content: center;
       padding: 18px;
     }
+    :root[data-theme="dark"] .modal-backdrop { background: rgba(8, 8, 10, 0.76); }
     .modal-box {
-      background: var(--surface); border-radius: 14px; border: 1px solid var(--border);
-      width: 100%; max-width: 920px; max-height: 90vh;
-      display: flex; flex-direction: column; overflow: hidden;
-      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.35);
+      background: var(--surface);
+      border-radius: 2px;
+      border: 1px solid var(--rule);
+      width: 100%;
+      max-width: 920px;
+      max-height: 90vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 20px 52px rgba(0, 0, 0, 0.32);
     }
     .modal-head {
-      padding: 14px 18px; border-bottom: 1px solid var(--border);
-      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--rule);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
     }
     .modal-body { padding: 14px 18px; overflow-y: auto; flex: 1; }
     .modal-foot {
-      padding: 12px 18px; border-top: 1px solid var(--border); background: #f8fafc;
-      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;
+      padding: 12px 18px;
+      border-top: 1px solid var(--border);
+      background: var(--band);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
     }
     .warn-banner {
-      background: var(--warn-soft); border: 1px solid #fde68a; color: #92400e;
-      border-radius: 8px; padding: 10px 12px; font-size: 12.5px; line-height: 1.55;
+      background: var(--warn-soft);
+      border: 1px solid var(--warn-border);
+      border-left: 3px solid var(--warn);
+      color: var(--warn);
+      border-radius: 2px;
+      padding: 10px 13px;
+      font-size: 12.5px;
+      line-height: 1.55;
       margin-bottom: 12px;
     }
     .rs-textarea {
-      width: 100%; min-height: 112px; padding: 10px 12px; font-size: 14px; line-height: 1.65;
-      border: 1px solid #cbd5e1; border-radius: 8px; font-family: inherit; resize: vertical;
+      width: 100%;
+      min-height: 112px;
+      padding: 10px 12px;
+      font-size: 14px;
+      line-height: 1.65;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--rule);
+      border-radius: 2px;
+      font-family: inherit;
+      resize: vertical;
     }
     .rs-table input[type="number"] {
-      width: 74px; padding: 4px 6px; border: 1px solid #cbd5e1; border-radius: 5px;
-      font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      width: 74px;
+      padding: 4px 6px;
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 12px;
+      font-family: var(--mono);
     }
     .rs-table input[type="text"] {
-      width: 100%; padding: 4px 7px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 13px;
+      width: 100%;
+      padding: 4px 7px;
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 13px;
     }
     .rs-table select {
-      padding: 4px 6px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 12px; background: #fff;
+      padding: 4px 6px;
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      font-size: 12px;
+      background: var(--surface);
+      color: var(--ink);
     }
+
+    /* Manual Backfill Progress & Alerts */
     .bf-progress-wrap {
-      margin-top: 12px; padding: 10px 12px; background: #f8fafc;
-      border: 1px solid #e2e8f0; border-radius: 8px;
+      margin-top: 12px;
+      padding: 11px 13px;
+      background: var(--band);
+      border: 1px solid var(--border);
+      border-radius: 2px;
     }
     .bf-progress-head {
-      display: flex; justify-content: space-between; align-items: center;
-      font-size: 12.5px; margin-bottom: 6px; gap: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12.5px;
+      margin-bottom: 6px;
+      gap: 8px;
     }
     .bf-progress-track {
-      width: 100%; height: 8px; background: #e2e8f0; border-radius: 999px; overflow: hidden;
+      width: 100%;
+      height: 6px;
+      background: var(--border);
+      border-radius: 1px;
+      overflow: hidden;
     }
     .bf-progress-fill {
-      height: 100%; width: 0%; background: var(--primary); border-radius: 999px;
-      transition: width .35s ease, background-color .25s ease;
+      height: 100%;
+      width: 0%;
+      background: var(--ink);
+      transition: width .35s var(--ease), background-color .25s ease;
     }
     .bf-progress-fill.is-ok { background: var(--ok); }
     .bf-progress-fill.is-warn { background: var(--warn); }
     .bf-progress-fill.is-err { background: var(--danger); }
+
     .bf-alert {
-      margin-top: 12px; padding: 12px 14px; border-radius: 8px; font-size: 12.5px; line-height: 1.55;
+      margin-top: 12px;
+      padding: 12px 14px;
+      border-radius: 2px;
+      font-size: 12.5px;
+      line-height: 1.55;
     }
-    .bf-alert-warn { background: var(--warn-soft); border: 1px solid #fcd34d; color: #78350f; }
-    .bf-alert-block { background: #fff7ed; border: 1px solid #fdba74; color: #7c2d12; }
+    .bf-alert-warn {
+      background: var(--warn-soft);
+      border: 1px solid var(--warn-border);
+      border-left: 3px solid var(--warn);
+      color: var(--ink);
+    }
+    .bf-alert-block {
+      background: var(--danger-soft);
+      border: 1px solid var(--danger-border);
+      border-left: 3px solid var(--danger);
+      color: var(--ink);
+    }
     .bf-cand-item {
-      background: #fff; border: 1px solid #fde68a; border-radius: 6px;
-      padding: 8px 10px; margin-top: 6px; color: var(--text);
+      background: var(--surface);
+      border: 1px solid var(--warn-border);
+      border-radius: 2px;
+      padding: 8px 10px;
+      margin-top: 6px;
+      color: var(--ink);
     }
-    .bf-dup-table { width: 100%; border-collapse: collapse; margin-top: 8px; background: #fff; border-radius: 6px; overflow: hidden; }
+    .bf-cand-item.is-danger {
+      border-color: var(--danger-border);
+      background: var(--danger-soft);
+    }
+    .bf-cand-danger-title { color: var(--danger); }
+    .bf-reason-text { color: var(--warn); }
+    .bf-hint-text { font-size: 11.5px; color: var(--warn); }
+    .bf-partial-note {
+      margin-top: 6px;
+      padding: 6px 9px;
+      border-radius: 2px;
+      background: var(--warn-soft);
+      border: 1px solid var(--warn-border);
+      color: var(--warn);
+    }
+    .bf-dup-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
     .bf-dup-table th, .bf-dup-table td {
-      padding: 6px 8px; border: 1px solid #fed7aa; font-size: 12px; text-align: left; vertical-align: top;
+      padding: 6px 8px;
+      border: 1px solid var(--border);
+      font-size: 12px;
+      text-align: left;
+      vertical-align: top;
     }
-    .bf-dup-table th { background: #ffedd5; color: #9a3412; font-weight: 600; }
+    .bf-dup-table th {
+      background: var(--band);
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    @media (max-width: 760px) {
+      .header-inner { padding: 11px 14px 9px; }
+      .tabs { padding: 0 14px; }
+      .container { padding: 0 14px; margin-top: 14px; }
+      .panel { padding: 13px 14px; }
+      .brand h1 { font-size: 13.5px; padding-left: 8px; }
+      .batch-bar { top: 96px; }
+    }
   </style>
 </head>
 <body>
 <header>
   <div class="header-inner">
     <div class="brand">
-      <h1>四禧丸子直播语料库 · 本地后台校对与运维台</h1>
-      <span>仅本地管理模式可用（公网部署自动 404） · <a href="/" target="_blank">打开公开首页 (/) ↗</a> · <a href="/docs" target="_blank">OpenAPI</a></span>
+      <div class="brand-title">
+        <span class="brand-mark">四禧丸子</span>
+        <h1>本地后台校对与运维台</h1>
+        <span class="brand-tag">LOCAL ADMIN</span>
+      </div>
+      <span class="brand-links">
+        <span>公网部署自动 404</span>
+        <span>·</span>
+        <a href="/" target="_blank">公开首页 (/) ↗</a>
+        <span>·</span>
+        <a href="/docs" target="_blank">OpenAPI ↗</a>
+      </span>
     </div>
-    <div class="stat-pills">
-      <span class="pill" id="statVideos">场次分P: -</span>
-      <span class="pill" id="statLines">字幕总条数: -</span>
-      <span class="pill" id="statSize">库体积: -</span>
-      <span class="pill warn" id="authBadge" onclick="switchTab('ingest')">B站登录态检查中...</span>
+    <div class="header-right">
+      <div class="stat-pills">
+        <span class="pill" id="statVideos">场次分P: -</span>
+        <span class="pill" id="statLines">字幕总条数: -</span>
+        <span class="pill" id="statSize">库体积: -</span>
+        <span class="pill warn" id="authBadge" onclick="switchTab('ingest')">B站登录态检查中...</span>
+      </div>
+      <button type="button" id="themeToggle" aria-label="切换到深色模式">
+        <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+        <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        <span>深色</span>
+      </button>
     </div>
   </div>
   <div class="tabs">
-    <button class="tab-btn active" id="tab-search" onclick="switchTab('search')">字幕检索与纠错</button>
-    <button class="tab-btn" id="tab-review" onclick="switchTab('review')">集中校对台（声纹边界/时间轴）</button>
+    <button class="tab-btn active" id="tab-search" onclick="switchTab('search')">字幕检索与校对</button>
     <button class="tab-btn" id="tab-rules" onclick="switchTab('rules')">错词表管理</button>
     <button class="tab-btn" id="tab-edits" onclick="switchTab('edits')">校对历史与回滚</button>
     <button class="tab-btn" id="tab-videos" onclick="switchTab('videos')">已入库场次</button>
@@ -309,134 +1300,115 @@
 </header>
 
 <main class="container">
-  <!-- 1. 字幕检索与单条/上下文校对 -->
+  <!-- 1. 统一字幕检索与校对台 -->
   <section id="view-search">
     <div class="panel">
-      <div class="search-bar">
-        <input id="qInput" type="text" placeholder="搜台词、搜错词、搜热梗… 如：黑话 / 四禧丸子（空格分隔多词）" />
-        <button class="btn" onclick="runSearch(1)">搜索字幕</button>
+      <div class="mode-strip" id="subModeStrip">
+        <span class="mode-strip-label">工作模式：</span>
+        <button type="button" class="mode-pill active" data-mode="subtitle" onclick="setSubMode('subtitle')">改字幕 / 分句</button>
+        <button type="button" class="mode-pill" data-mode="voiceprint" onclick="setSubMode('voiceprint')">改声纹</button>
+        <button type="button" class="mode-pill" data-mode="locked" onclick="setSubMode('locked')">已锁定统览</button>
+      </div>
+
+      <div id="searchBarWrap" class="search-bar">
+        <div class="search-input-wrap">
+          <input id="qInput" type="text" placeholder="搜台词、搜错词、搜热梗… 如：黑话 / 四禧丸子（空格分隔多词）" />
+        </div>
+        <button class="btn" onclick="loadSubtitles(1)">检索字幕</button>
         <button class="btn sec" onclick="resetFilters()">重置</button>
       </div>
+
+      <div class="chips hidden" id="voicePresetChips" data-for-mode="voiceprint">
+        <span class="filter-caption">快捷筛选</span>
+        <button type="button" class="chip" data-preset="all" onclick="applyVoicePreset('all')">全部</button>
+        <button type="button" class="chip" data-preset="mismatch" onclick="applyVoicePreset('mismatch')">串声排查（标成非本场UP）</button>
+        <button type="button" class="chip" data-preset="uncertain" onclick="applyVoicePreset('uncertain')">灰色边界＋混音</button>
+        <button type="button" class="chip" data-preset="mixed" onclick="applyVoicePreset('mixed')">仅含混音</button>
+        <button type="button" class="chip" data-preset="external" onclick="applyVoicePreset('external')">高分无关音轨</button>
+      </div>
       <div class="chips" id="upChips">
-        <span style="font-size:13px;color:var(--muted);">UP 主：</span>
-        <button class="chip active" data-up="" onclick="toggleUp(this)">全部</button>
-        <button class="chip" data-up="沐霂" style="border-color:#a1d29a;color:#2e6a29;" onclick="toggleUp(this)">沐霂</button>
-        <button class="chip" data-up="又一" style="border-color:#e3ba09;color:#8a6a00;" onclick="toggleUp(this)">又一</button>
-        <button class="chip" data-up="恬豆" style="border-color:#a7c9d3;color:#2c6475;" onclick="toggleUp(this)">恬豆</button>
-        <button class="chip" data-up="梨安" style="border-color:#e38691;color:#9e3342;" onclick="toggleUp(this)">梨安</button>
+        <span class="filter-caption">UP 主</span>
       </div>
+      <div class="chips" id="speakerChips">
+        <span class="filter-caption">当前标注成员</span>
+      </div>
+
       <div class="filters-row">
-        <label>声音来源：
-          <select id="speakerSourceFilter" onchange="if(hasQuery()) runSearch(1)">
-            <option value="all">全部来源</option>
-            <option value="host">仅主播原声</option>
-            <option value="host_verified">仅已识别主播原声</option>
-            <option value="external">仅主播无关音轨</option>
-          </select>
-        </label>
-        <label>起始日期：<input id="dateFrom" type="date" onchange="if(hasQuery()) runSearch(1)" /></label>
-        <label>截止日期：<input id="dateTo" type="date" onchange="if(hasQuery()) runSearch(1)" /></label>
-        <label>BV 号：<input id="bvidFilter" type="text" placeholder="如 BV1..." style="width:140px;" /></label>
-        <label>排序：
-          <select id="sortFilter" onchange="if(hasQuery()) runSearch(1)">
-            <option value="date_desc">按发布日期倒序</option>
-            <option value="date_asc">按发布日期正序</option>
-            <option value="relevance">按关键词相关度</option>
-          </select>
-        </label>
-        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
-          <input id="fuzzyToggle" type="checkbox" checked onchange="if(hasQuery()) runSearch(1)" />
-          同音/别称模糊扩展
-        </label>
-      </div>
-    </div>
-
-    <div class="toolbar">
-      <div id="searchSummary">请输入关键词或指定 BV 号 / 日期范围开始检索与校对（支持原地改字幕、一键切声音来源与上下文批量纠错）</div>
-      <div id="debugPagerTop" style="display:flex;gap:6px;align-items:center;"></div>
-    </div>
-    <div id="searchResults">
-      <div class="panel empty">
-        <div style="font-weight:600;color:var(--text);margin-bottom:6px;">本地后台校对入口（与公开首页 / 严格隔离）</div>
-        <div>输入关键词或 BV 号即可原地修正字幕错词与声音来源；如需批量检查声纹边界，可切换上方「集中校对台」。</div>
-      </div>
-    </div>
-    <div class="toolbar" style="justify-content:flex-end;">
-      <div id="debugPagerBottom" style="display:flex;gap:6px;align-items:center;"></div>
-    </div>
-  </section>
-
-  <!-- 2. 集中校对台（声纹边界 & 时间轴批量校对） -->
-  <section id="view-review" class="hidden">
-    <div class="panel">
-      <div class="filters-row" style="margin-top:0;">
-        <label>校对模式：
-          <select id="rvMode" onchange="onReviewModeChange()">
-            <option value="uncertain">声纹灰色边界 + 混音（最易误判优先）</option>
-            <option value="mixed">仅含混音 (mixed)</option>
-            <option value="external">高分无关音轨（防漏判主播原声）</option>
-            <option value="timeline">按场次时间轴顺序校对（需填 BV 号）</option>
-            <option value="locked">已人工校对锁定记录</option>
-          </select>
-        </label>
-        <label>UP 主：
-          <select id="rvUp" onchange="loadReviewQueue(1)">
+        <label>BV 号 <input id="bvidFilter" type="text" placeholder="如 BV1..." style="width:142px;" /></label>
+        <label>分 P <input id="rvPage" type="number" min="1" placeholder="全部" style="width:76px;" /></label>
+        <label>声音类型
+          <select id="speakerLabelFilter" onchange="loadSubtitles(1)">
             <option value="">全部</option>
-            <option value="沐霂">沐霂</option>
-            <option value="又一">又一</option>
-            <option value="恬豆">恬豆</option>
-            <option value="梨安">梨安</option>
+            <option value="host">主播原声</option>
+            <option value="mixed">含混音</option>
+            <option value="external">无关音轨</option>
+            <option value="unknown">未识别</option>
           </select>
         </label>
-        <label>BV 号：<input id="rvBvid" type="text" placeholder="如 BV1..." style="width:140px;" /></label>
-        <label>分 P：<input id="rvPage" type="number" min="1" placeholder="全部" style="width:72px;" /></label>
-        <span id="rvSimRangeWrap" style="display:inline-flex;gap:6px;align-items:center;">
-          <label>相似度：<input id="rvSimMin" type="number" step="0.01" value="0.40" style="width:68px;" /></label>
-          <span>~</span>
-          <input id="rvSimMax" type="number" step="0.01" value="0.56" style="width:68px;" />
-        </span>
-        <span id="rvTimeRangeWrap" class="hidden" style="display:inline-flex;gap:6px;align-items:center;">
-          <label>起止秒：<input id="rvStartSec" type="number" min="0" step="1" placeholder="0" style="width:78px;" /></label>
-          <span>~</span>
-          <input id="rvEndSec" type="number" min="0" step="1" placeholder="不限" style="width:78px;" />
-        </span>
-        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
-          <input id="rvIncludeLocked" type="checkbox" onchange="loadReviewQueue(1)" />
-          包含已人工锁定
+        <label data-for-mode="locked" class="hidden">锁定类型
+          <select id="lockFilter" onchange="loadSubtitles(1)">
+            <option value="any">全部已锁定</option>
+            <option value="content">仅正文锁定</option>
+            <option value="speaker">仅声纹锁定</option>
+            <option value="both">双锁</option>
+          </select>
         </label>
-        <button class="btn" onclick="loadReviewQueue(1)">加载队列</button>
+        <label>排序 <select id="sortFilter" onchange="loadSubtitles(1)"></select></label>
+        <label><input id="fuzzyToggle" type="checkbox" checked onchange="loadSubtitles(1)" /> 同音/别称模糊扩展</label>
       </div>
-      <div style="font-size:12px;color:var(--muted);margin-top:8px;">
-        提示：勾选条目时按住 <b>Shift</b> 可连续区间多选，配合下方黑色悬浮条即可一键把整段 Re/电影/团播台词批量修正声音来源（自动锁定，重跑声纹不覆盖）。
+
+      <div class="filters-row" data-for-mode="subtitle">
+        <label>起始日期 <input id="dateFrom" type="date" onchange="loadSubtitles(1)" /></label>
+        <label>截止日期 <input id="dateTo" type="date" onchange="loadSubtitles(1)" /></label>
+      </div>
+      <div class="filters-row hidden" data-for-mode="voiceprint">
+        <span class="review-range">
+          <label>起止秒 <input id="rvStartSec" type="number" min="0" step="any" placeholder="不限" /></label>
+          至 <input id="rvEndSec" type="number" min="0" step="any" placeholder="不限" aria-label="截止秒" />
+        </span>
+        <span class="review-range">
+          <label>声纹相似度 <input id="rvSimMin" type="number" min="-1" max="1" step="0.01" placeholder="不限" /></label>
+          至 <input id="rvSimMax" type="number" min="-1" max="1" step="0.01" placeholder="不限" aria-label="相似度上限" />
+        </span>
+        <label><input id="rvUncertain" type="checkbox" onchange="loadSubtitles(1)" /> 灰色区间或含混音</label>
+        <label><input id="rvMismatch" type="checkbox" onchange="loadSubtitles(1)" /> 仅看非本场UP串声</label>
+        <label><input id="rvIncludeLocked" type="checkbox" onchange="loadSubtitles(1)" /> 包含已锁定声纹</label>
+      </div>
+
+      <div class="mode-hint">
+        <span id="subModeHintText">支持原地改字、一键切声音来源、前后上下文展开与多选批量校对（勾选时按住 <b>Shift</b> 可连续区间多选，保存即锁定防覆盖）。</span>
       </div>
     </div>
 
-    <div id="rvBatchBar" class="batch-bar hidden">
+    <div id="subBatchBar" class="batch-bar hidden">
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-        <b id="rvSelectedCount">已选 0 条</b>
-        <button class="qspk-btn" onclick="selectAllReview(true)">全选本页</button>
-        <button class="qspk-btn" onclick="selectAllReview(false)">清空选择</button>
-        <button class="qspk-btn" style="border-color:#60a5fa;color:#bfdbfe;" onclick="openResegmentFromReview()">重分句 / 合并拆分</button>
-        <button class="qspk-btn" style="border-color:#f87171;color:#fecaca;" onclick="deleteSelectedFromReview()">删除选中</button>
+        <b id="subSelectedCount">已选 0 条</b>
+        <button class="qspk-btn" onclick="selectAllSubtitles(true)">全选本页</button>
+        <button class="qspk-btn" onclick="selectAllSubtitles(false)">清空选择</button>
+        <button class="qspk-btn is-batch-reseg" onclick="openResegmentFromSelection()">重分句 / 合并拆分</button>
+        <button class="qspk-btn is-batch-del" onclick="deleteSelectedSubtitles()">删除选中</button>
       </div>
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-        <span style="font-size:12px;color:#94a3b8;">批量改为：</span>
-        <button class="qspk-btn" onclick="batchSetReviewSpeaker('host', '沐霂')">沐霂原声</button>
-        <button class="qspk-btn" onclick="batchSetReviewSpeaker('host', '又一')">又一原声</button>
-        <button class="qspk-btn" onclick="batchSetReviewSpeaker('host', '恬豆')">恬豆原声</button>
-        <button class="qspk-btn" onclick="batchSetReviewSpeaker('host', '梨安')">梨安原声</button>
-        <button class="qspk-btn" onclick="batchSetReviewSpeaker('mixed', '')">含混音(按场次UP)</button>
-        <button class="qspk-btn" onclick="batchSetReviewSpeaker('external', '')">主播无关音轨</button>
+        <span class="batch-label">批量改为：</span>
+        <button class="qspk-btn" onclick="batchSetSelectedSpeaker('host', '沐霂')">沐霂原声</button>
+        <button class="qspk-btn" onclick="batchSetSelectedSpeaker('host', '又一')">又一原声</button>
+        <button class="qspk-btn" onclick="batchSetSelectedSpeaker('host', '恬豆')">恬豆原声</button>
+        <button class="qspk-btn" onclick="batchSetSelectedSpeaker('host', '梨安')">梨安原声</button>
+        <button class="qspk-btn" onclick="batchSetSelectedSpeaker('mixed', '')">含混音(按场次UP)</button>
+        <button class="qspk-btn" onclick="batchSetSelectedSpeaker('external', '')">主播无关音轨</button>
       </div>
     </div>
 
     <div class="toolbar">
-      <div id="rvSummary">点击「加载队列」开始集中校对</div>
-      <div id="rvPagerTop" style="display:flex;gap:6px;align-items:center;"></div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div id="subSummary">输入关键词、指定场次或选择成员开始检索</div>
+        <button type="button" class="btn sec sm hidden" id="subQuickSelectAllBtn" onclick="selectAllSubtitles(true)">全选本页</button>
+      </div>
+      <div id="subPagerTop" style="display:flex;gap:6px;align-items:center;"></div>
     </div>
-    <div id="rvList"></div>
+    <div id="subResults"></div>
     <div class="toolbar" style="justify-content:flex-end;">
-      <div id="rvPagerBottom" style="display:flex;gap:6px;align-items:center;"></div>
+      <div id="subPagerBottom" style="display:flex;gap:6px;align-items:center;"></div>
     </div>
   </section>
 
@@ -475,7 +1447,7 @@
     </div>
 
     <!-- 高级/正则规则编辑器（新建或编辑已有规则时展开） -->
-    <div id="ruleEditorPanel" class="panel hidden" style="border-color:var(--primary);background:#fbfdff;">
+    <div id="ruleEditorPanel" class="panel rule-editor-panel hidden">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
         <h3 style="margin:0;font-size:15px;" id="ruleEditorTitle">新建自动替换规则</h3>
         <button class="btn sec sm" onclick="closeRuleEditor()">关闭编辑器</button>
@@ -740,7 +1712,7 @@
         <hr style="border:none;border-top:1px solid var(--border);margin:16px 0;" />
         <div style="font-size:13px;font-weight:600;margin-bottom:6px;">或手动粘贴 Cookie / SESSDATA：</div>
         <div style="display:flex;gap:8px;">
-          <input id="cookieInput" type="password" placeholder="粘贴完整 Cookie 或 SESSDATA 值" style="flex:1;padding:8px 10px;border:1px solid #d1d5db;border-radius:6px;" />
+          <input id="cookieInput" type="password" class="editorial-input" placeholder="粘贴完整 Cookie 或 SESSDATA 值" style="flex:1;padding:8px 10px;" />
           <button class="btn sec" onclick="saveManualCookie()">保存并校验</button>
         </div>
       </div>
@@ -915,7 +1887,7 @@
       <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;flex:1;min-width:260px;">
         <label style="font-size:12.5px;color:var(--muted);display:flex;align-items:center;gap:5px;flex:1;min-width:180px;">
           <span>备注：</span>
-          <input id="rsNoteInput" type="text" placeholder="可选，如：合并碎句 / 拆分混音句" style="flex:1;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12.5px;" />
+          <input id="rsNoteInput" type="text" class="editorial-input" placeholder="可选，如：合并碎句 / 拆分混音句" style="flex:1;padding:6px 8px;font-size:12.5px;" />
         </label>
         <label style="font-size:12.5px;color:var(--text);display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
           <input id="rsLockSpeaker" type="checkbox" checked />
@@ -941,20 +1913,34 @@ const MEMBER_THEMES = {
   '梨安': { color: '#E38691', bg: '#FDF2F4', ink: '#9E3342' }
 };
 
-let selectedUps = new Set();
-let currentPage = 1;
-let totalPages = 0;
-const pageLimit = 20;
-let lastSearchItems = new Map();
+const selectedUps = new Set();
+const selectedSpeakers = new Set();
+let activeSubMode = 'subtitle';
+let subRequestId = 0;
+let subPageNum = 1;
+let subTotalPages = 0;
+let subItems = [];
+let subItemsMap = new Map();
+let subSelectedIds = new Set();
+let subLastCheckedIdx = -1;
 let lastSearchQuery = '';
 let lastFuzzyExpanded = null;
 
-let rvPageNum = 1;
-let rvTotalPages = 0;
-const rvLimit = 40;
-let rvItems = [];
-let rvSelectedIds = new Set();
-let rvLastCheckedIdx = -1;
+const MODE_HINTS = {
+  subtitle: '按 UP 主筛选场次，按当前标注成员筛选说话人。两项均可多选。按住 Shift 连选字幕，可批量改来源或重分句。',
+  voiceprint: '在恬豆场次点「又一」可查找标成又一的字幕。串声排查只列出已标注其他成员的字幕，团播请结合上下文确认。',
+  locked: '仅正文锁定、仅声纹锁定均不含双锁。可在「校对历史与回滚」查看修改记录并回滚。'
+};
+const SORT_LABELS = {
+  date_desc: '发布日期倒序', date_asc: '发布日期正序', timeline: '时间轴顺序',
+  relevance: '关键词相关度', boundary: '最易误判（接近 50% 边界）',
+  sim_desc: '相似度降序', sim_asc: '相似度升序'
+};
+const MODE_SORTS = {
+  subtitle: ['date_desc', 'date_asc', 'timeline', 'relevance'],
+  voiceprint: ['boundary', 'timeline', 'sim_desc', 'sim_asc', 'date_desc'],
+  locked: ['date_desc', 'date_asc', 'timeline']
+};
 
 let ctxCache = new Map();
 let ctxSelectedMap = new Map(); // hostSubId -> Set(subId)
@@ -981,19 +1967,19 @@ function esc(s) {
 }
 
 function highlight(text, q, expandedMap) {
-  let out = esc(text);
+  const raw = String(text || "");
   const terms = new Set((q || '').trim().split(/\s+/).filter(Boolean));
   if (expandedMap) {
     for (const arr of Object.values(expandedMap)) {
       for (const v of arr) terms.add(v);
     }
   }
-  const sorted = Array.from(terms).sort((a, b) => b.length - a.length);
-  for (const t of sorted) {
-    const safe = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (safe) out = out.replace(new RegExp(safe, 'gi'), m => `<mark>${m}</mark>`);
-  }
-  return out;
+  const sorted = Array.from(terms).filter(Boolean).sort((a, b) => b.length - a.length);
+  if (!sorted.length) return esc(raw);
+  const pattern = sorted.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  return raw.split(new RegExp('(' + pattern + ')', 'gi'))
+    .map((part, index) => index % 2 ? `<mark>${esc(part)}</mark>` : esc(part))
+    .join('');
 }
 
 function formatSpeakerLabelText(label, name, fallbackUp) {
@@ -1006,7 +1992,7 @@ function formatSpeakerLabelText(label, name, fallbackUp) {
 
 function renderSpeakerBadge(item) {
   const label = item.speaker_label || 'unknown';
-  const name = (item.speaker_name || '').trim() || (item.up_name || '').trim();
+  const name = (item.speaker_name || '').trim();
   const locked = Number(item.speaker_locked || 0) === 1;
   const sim = typeof item.speaker_sim === 'number' && !Number.isNaN(item.speaker_sim)
     ? `${Math.round(item.speaker_sim * 100)}%`
@@ -1018,11 +2004,11 @@ function renderSpeakerBadge(item) {
   } else if (label === 'mixed') {
     badgeHtml = `<span class="badge src-mixed">${esc(name ? name + '原声 · 混音' : '含混音')}</span>`;
   } else if (label === 'external') {
-    badgeHtml = `<span class="badge src-external">主播无关音轨</span>`;
+    badgeHtml = `<span class="badge src-external">主播无关音轨${name ? " · " + esc(name) : ""}</span>`;
   } else {
-    badgeHtml = `<span class="badge src-unknown">未识别来源</span>`;
+    badgeHtml = `<span class="badge src-unknown">未识别来源${name ? " · " + esc(name) : ""}</span>`;
   }
-  const simHtml = sim ? `<span class="badge sim" title="CAM++ 原始声纹相似度">sim ${sim}</span>` : '';
+  const simHtml = `<span class="badge sim" title="CAM++ 原始声纹相似度">sim ${sim || "—"}</span>`;
   const lockHtml = locked ? `<span class="badge lock" title="已人工校对锁定，重跑声纹不覆盖">✓ 来源已锁定</span>` : '';
   const textLockHtml = Number(item.content_locked || 0) === 1
     ? `<span class="badge lock" title="字幕正文已人工校对锁定，规则清洗不覆盖">✓ 正文已锁定</span>`
@@ -1030,72 +2016,72 @@ function renderSpeakerBadge(item) {
   return badgeHtml + simHtml + lockHtml + textLockHtml;
 }
 
-function renderQuickSpeakerButtons(item, scope) {
+function renderQuickSpeakerButtons(item) {
   const curL = item.speaker_label || 'unknown';
   const curN = (item.speaker_name || '').trim();
   const btns = MEMBERS.map(m => {
     const isCur = curL === 'host' && curN === m;
-    return `<button type="button" class="qspk-btn ${isCur ? 'is-cur' : ''}" onclick="quickSetSpeaker(${item.id}, 'host', '${m}', '${scope}')">${m}原声</button>`;
+    return `<button type="button" class="qspk-btn ${isCur ? 'is-cur' : ''}" onclick="quickSetSpeaker(${item.id}, 'host', '${m}')">${m}原声</button>`;
   });
   const mixTarget = curN || item.up_name || '沐霂';
-  btns.push(`<button type="button" class="qspk-btn ${curL === 'mixed' ? 'is-cur' : ''}" onclick="quickSetSpeaker(${item.id}, 'mixed', '${esc(mixTarget)}', '${scope}')">含混音</button>`);
-  btns.push(`<button type="button" class="qspk-btn ${curL === 'external' ? 'is-cur' : ''}" onclick="quickSetSpeaker(${item.id}, 'external', '', '${scope}')">无关音轨</button>`);
+  btns.push(`<button type="button" class="qspk-btn ${curL === 'mixed' ? 'is-cur' : ''}" onclick="quickSetSpeaker(${item.id}, 'mixed', '${esc(mixTarget)}')">含混音</button>`);
+  btns.push(`<button type="button" class="qspk-btn ${curL === 'external' ? 'is-cur' : ''}" onclick="quickSetSpeaker(${item.id}, 'external', '')">无关音轨</button>`);
   return `<div class="quick-spk-bar"><span>一键改来源：</span>${btns.join('')}</div>`;
 }
 
-function renderInlineEditorHtml(item, scope) {
+function renderInlineEditorHtml(item) {
   const spkLabel = item.speaker_label || 'unknown';
   const spkName = item.speaker_name || item.up_name || '沐霂';
   const memberOpts = MEMBERS.map(m => `<option value="${m}" ${spkName === m ? 'selected' : ''}>${m}</option>`).join('');
   return `
-    <div class="edit-box hidden" id="edit-${scope}-${item.id}">
+    <div class="edit-box hidden" id="edit-sub-${item.id}">
       <div style="font-size:12px;color:var(--muted);margin-bottom:5px;">
         人工修订字幕正文与声音来源（保存后自动刷新 FTS5 检索索引并加锁，防止后续自动化覆盖）：
       </div>
-      <textarea id="edit-text-${scope}-${item.id}">${esc(item.content)}</textarea>
+      <textarea id="edit-text-sub-${item.id}">${esc(item.content)}</textarea>
       <div class="edit-row">
         <label>声音来源：
-          <select id="edit-label-${scope}-${item.id}" onchange="toggleEditMemberSelect('${scope}', ${item.id})">
+          <select id="edit-label-sub-${item.id}" onchange="toggleEditMemberSelect(${item.id})">
             <option value="host" ${spkLabel === 'host' ? 'selected' : ''}>主播原声 (host)</option>
             <option value="mixed" ${spkLabel === 'mixed' ? 'selected' : ''}>含混音 (mixed)</option>
             <option value="external" ${spkLabel === 'external' ? 'selected' : ''}>主播无关音轨 (external)</option>
             <option value="unknown" ${spkLabel === 'unknown' ? 'selected' : ''}>未识别 (unknown)</option>
           </select>
         </label>
-        <label id="edit-member-wrap-${scope}-${item.id}" class="${(spkLabel === 'external' || spkLabel === 'unknown') ? 'hidden' : ''}">成员：
-          <select id="edit-name-${scope}-${item.id}">${memberOpts}</select>
+        <label id="edit-member-wrap-sub-${item.id}" class="${(spkLabel === 'external' || spkLabel === 'unknown') ? 'hidden' : ''}">成员：
+          <select id="edit-name-sub-${item.id}">${memberOpts}</select>
         </label>
         <label style="flex:1;min-width:160px;">备注：
-          <input id="edit-note-${scope}-${item.id}" type="text" placeholder="可选，如：听错字/团播串声" style="width:100%;max-width:260px;" />
+          <input id="edit-note-sub-${item.id}" type="text" placeholder="可选，如：听错字/团播串声" style="width:100%;max-width:260px;" />
         </label>
-        <button type="button" class="btn ok sm" onclick="saveInlineEdit(${item.id}, '${scope}')">保存校对</button>
-        <button type="button" class="btn sec sm" onclick="toggleInlineEdit(${item.id}, '${scope}')">取消</button>
+        <button type="button" class="btn ok sm" onclick="saveInlineEdit(${item.id})">保存校对</button>
+        <button type="button" class="btn sec sm" onclick="toggleInlineEdit(${item.id})">取消</button>
       </div>
     </div>
   `;
 }
 
-function toggleInlineEdit(subId, scope) {
-  const el = document.getElementById(`edit-${scope}-${subId}`);
+function toggleInlineEdit(subId) {
+  const el = document.getElementById(`edit-sub-${subId}`);
   if (!el) return;
   el.classList.toggle('hidden');
   if (!el.classList.contains('hidden')) {
-    const ta = document.getElementById(`edit-text-${scope}-${subId}`);
+    const ta = document.getElementById(`edit-text-sub-${subId}`);
     if (ta) ta.focus();
   }
 }
 
-function toggleEditMemberSelect(scope, subId) {
-  const lbl = document.getElementById(`edit-label-${scope}-${subId}`).value;
-  const wrap = document.getElementById(`edit-member-wrap-${scope}-${subId}`);
+function toggleEditMemberSelect(subId) {
+  const lbl = document.getElementById(`edit-label-sub-${subId}`).value;
+  const wrap = document.getElementById(`edit-member-wrap-sub-${subId}`);
   if (wrap) wrap.classList.toggle('hidden', lbl === 'external' || lbl === 'unknown');
 }
 
-async function saveInlineEdit(subId, scope) {
-  const textEl = document.getElementById(`edit-text-${scope}-${subId}`);
-  const lblEl = document.getElementById(`edit-label-${scope}-${subId}`);
-  const nameEl = document.getElementById(`edit-name-${scope}-${subId}`);
-  const noteEl = document.getElementById(`edit-note-${scope}-${subId}`);
+async function saveInlineEdit(subId) {
+  const textEl = document.getElementById(`edit-text-sub-${subId}`);
+  const lblEl = document.getElementById(`edit-label-sub-${subId}`);
+  const nameEl = document.getElementById(`edit-name-sub-${subId}`);
+  const noteEl = document.getElementById(`edit-note-sub-${subId}`);
   const payload = {
     content: textEl ? textEl.value.trim() : null,
     speaker_label: lblEl ? lblEl.value : null,
@@ -1113,10 +2099,10 @@ async function saveInlineEdit(subId, scope) {
     return;
   }
   showToast(data.changed ? '已保存校对并锁定 ✓' : '内容未发生变化');
-  applyUpdatedItemToViews(data.subtitle, scope);
+  applyUpdatedItemToViews(data.subtitle);
 }
 
-async function quickSetSpeaker(subId, label, name, scope) {
+async function quickSetSpeaker(subId, label, name) {
   const r = await fetch(`/api/v1/admin/subtitles/${subId}`, {
     method: 'PATCH',
     headers: {'Content-Type': 'application/json'},
@@ -1128,40 +2114,26 @@ async function quickSetSpeaker(subId, label, name, scope) {
     return;
   }
   showToast(`已改为 ${formatSpeakerLabelText(data.subtitle.speaker_label, data.subtitle.speaker_name, data.subtitle.up_name)} ✓`);
-  applyUpdatedItemToViews(data.subtitle, scope);
+  applyUpdatedItemToViews(data.subtitle);
 }
 
-function applyUpdatedItemToViews(sub, scope) {
+function applyUpdatedItemToViews(sub) {
   if (!sub) return;
-  if (lastSearchItems.has(sub.id)) {
-    const old = lastSearchItems.get(sub.id);
-    const merged = { ...old, ...sub };
-    lastSearchItems.set(sub.id, merged);
-    const card = document.getElementById(`card-search-${sub.id}`);
-    if (card) card.outerHTML = renderSearchCard(merged);
-  }
-  const rvIdx = rvItems.findIndex(x => x.id === sub.id);
-  if (rvIdx >= 0) {
-    rvItems[rvIdx] = { ...rvItems[rvIdx], ...sub };
-    const card = document.getElementById(`card-review-${sub.id}`);
-    if (card) card.outerHTML = renderReviewCard(rvItems[rvIdx], rvIdx);
+  const idx = subItems.findIndex(x => x.id === sub.id);
+  if (idx >= 0) {
+    const merged = { ...subItems[idx], ...sub };
+    subItems[idx] = merged;
+    subItemsMap.set(sub.id, merged);
+    const card = document.getElementById(`card-sub-${sub.id}`);
+    if (card) card.outerHTML = renderSubtitleCard(merged, idx);
   }
   for (const [hostId, list] of ctxCache.entries()) {
-    const idx = list.findIndex(x => x.id === sub.id);
-    if (idx >= 0) {
-      list[idx] = { ...list[idx], ...sub };
-      renderContextBox(hostId, scope.startsWith('ctx-') ? scope.slice(4) : 'search');
+    const cidx = list.findIndex(x => x.id === sub.id);
+    if (cidx >= 0) {
+      list[cidx] = { ...list[cidx], ...sub };
+      renderContextBox(hostId);
     }
   }
-}
-
-function hasQuery() {
-  return Boolean(
-    document.getElementById('qInput').value.trim() ||
-    document.getElementById('bvidFilter').value.trim() ||
-    document.getElementById('dateFrom').value ||
-    document.getElementById('dateTo').value
-  );
 }
 
 function copyText(text, btn) {
@@ -1173,42 +2145,153 @@ function copyText(text, btn) {
 }
 
 function switchTab(tab) {
-  for (const name of ['search', 'review', 'rules', 'edits', 'videos', 'ingest']) {
-    document.getElementById('view-' + name).classList.toggle('hidden', name !== tab);
-    document.getElementById('tab-' + name).classList.toggle('active', name === tab);
+  const target = tab === 'review' ? 'search' : tab;
+  for (const name of ['search', 'rules', 'edits', 'videos', 'ingest']) {
+    const viewEl = document.getElementById('view-' + name);
+    const tabEl = document.getElementById('tab-' + name);
+    if (viewEl) viewEl.classList.toggle('hidden', name !== target);
+    if (tabEl) tabEl.classList.toggle('active', name === target);
   }
-  if (tab === 'review' && rvItems.length === 0) loadReviewQueue(1);
-  if (tab === 'rules') { loadRules(); loadEditCandidates(); }
-  if (tab === 'edits') loadEdits(1);
-  if (tab === 'videos') loadVideos();
-  if (tab === 'ingest') { checkAuth(); pollIngestStatus(); pollBackfillStatus(); }
+  if (target === 'rules') { loadRules(); loadEditCandidates(); }
+  if (target === 'edits') loadEdits(1);
+  if (target === 'videos') loadVideos();
+  if (target === 'ingest') { checkAuth(); pollIngestStatus(); pollBackfillStatus(); }
 }
 
-function toggleUp(el) {
-  const up = el.dataset.up || '';
-  if (!up) selectedUps.clear();
-  else if (selectedUps.has(up)) selectedUps.delete(up);
-  else selectedUps.add(up);
-  document.querySelectorAll('#upChips .chip').forEach(c => {
-    const key = c.dataset.up || '';
-    c.classList.toggle('active', key === '' ? selectedUps.size === 0 : selectedUps.has(key));
+function initMemberChips(id, selection) {
+  const group = document.getElementById(id);
+  for (const member of ['', ...MEMBERS]) {
+    const chip = document.createElement('button');
+    chip.className = 'chip';
+    chip.type = 'button';
+    chip.dataset.up = member;
+    chip.textContent = member || '全部';
+    chip.onclick = () => {
+      if (!member) selection.clear();
+      else if (selection.has(member)) selection.delete(member);
+      else selection.add(member);
+      syncMemberChips();
+      loadSubtitles(1);
+    };
+    group.appendChild(chip);
+  }
+}
+
+function syncMemberChips() {
+  for (const [id, selected] of [['upChips', selectedUps], ['speakerChips', selectedSpeakers]]) {
+    document.querySelectorAll('#' + id + ' .chip').forEach(chip => {
+      const member = chip.dataset.up;
+      const active = member ? selected.has(member) : selected.size === 0;
+      chip.classList.toggle('active', active);
+      chip.setAttribute('aria-pressed', String(active));
+    });
+  }
+}
+
+function syncModeFilterUi() {
+  document.querySelectorAll('#subModeStrip .mode-pill').forEach(btn => {
+    const active = btn.dataset.mode === activeSubMode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
   });
-  if (hasQuery()) runSearch(1);
+  document.querySelectorAll('#view-search [data-for-mode]').forEach(el => {
+    el.classList.toggle('hidden', el.dataset.forMode !== activeSubMode);
+  });
+  const sort = document.getElementById('sortFilter');
+  sort.replaceChildren(...MODE_SORTS[activeSubMode].map(key => new Option(SORT_LABELS[key], key)));
+  document.getElementById('subModeHintText').textContent = MODE_HINTS[activeSubMode];
+}
+
+function setSubMode(mode, opts = {}) {
+  activeSubMode = MODE_SORTS[mode] ? mode : 'subtitle';
+  syncModeFilterUi();
+  if (opts.autoLoad !== false) return loadSubtitles(1);
+}
+
+function clearSubtitleResults(message, detail = '') {
+  subRequestId++;
+  subItems = [];
+  subItemsMap.clear();
+  subSelectedIds.clear();
+  subLastCheckedIdx = -1;
+  ctxCache.clear();
+  ctxSelectedMap.clear();
+  ctxLastIdxMap.clear();
+  document.getElementById('subSummary').textContent = message;
+  document.getElementById('subPagerTop').innerHTML = '';
+  document.getElementById('subPagerBottom').innerHTML = '';
+  document.getElementById('subResults').innerHTML = detail ? `<div class="panel empty">${esc(detail)}</div>` : '';
+  syncSubBatchBar();
+}
+
+function clearFilterInputs() {
+  for (const id of ['qInput', 'bvidFilter', 'rvPage', 'dateFrom', 'dateTo', 'speakerLabelFilter',
+                    'rvSimMin', 'rvSimMax', 'rvStartSec', 'rvEndSec']) {
+    document.getElementById(id).value = '';
+  }
+  for (const id of ['rvUncertain', 'rvMismatch', 'rvIncludeLocked']) {
+    document.getElementById(id).checked = false;
+  }
+  document.getElementById('fuzzyToggle').checked = true;
+  document.getElementById('lockFilter').value = 'any';
+  document.getElementById('sortFilter').value = MODE_SORTS[activeSubMode][0];
+  selectedUps.clear();
+  selectedSpeakers.clear();
+  syncMemberChips();
 }
 
 function resetFilters() {
-  document.getElementById('qInput').value = '';
-  document.getElementById('speakerSourceFilter').value = 'all';
-  document.getElementById('dateFrom').value = '';
-  document.getElementById('dateTo').value = '';
-  document.getElementById('bvidFilter').value = '';
-  document.getElementById('sortFilter').value = 'date_desc';
-  selectedUps.clear();
-  document.querySelectorAll('#upChips .chip').forEach(c => c.classList.toggle('active', c.dataset.up === ''));
-  document.getElementById('searchSummary').textContent = '请输入关键词或指定 BV 号 / 日期范围开始检索与校对';
-  document.getElementById('debugPagerTop').innerHTML = '';
-  document.getElementById('debugPagerBottom').innerHTML = '';
-  document.getElementById('searchResults').innerHTML = '<div class="panel empty"><div style="font-weight:600;color:var(--text);margin-bottom:6px;">请输入关键词或 BV 号开始检索校对</div><div>支持原地修改字幕文本、一键切换声音来源，并在前后上下文里批量修改连续片段。</div></div>';
+  clearFilterInputs();
+  if (activeSubMode === 'subtitle') {
+    clearSubtitleResults('输入关键词、指定场次或选择成员开始检索', '查串声时，先输入 BV 号，再点选「当前标注成员」或在「改声纹」中点「串声排查」。');
+  } else {
+    loadSubtitles(1);
+  }
+}
+
+function syncUncertainDefaults() {
+  const enabled = document.getElementById('rvUncertain').checked;
+  document.getElementById('rvSimMin').placeholder = enabled ? '0.40' : '不限';
+  document.getElementById('rvSimMax').placeholder = enabled ? '0.56' : '不限';
+}
+
+function syncVoicePresetChips() {
+  const lbl = document.getElementById('speakerLabelFilter').value;
+  const mis = document.getElementById('rvMismatch').checked;
+  const unc = document.getElementById('rvUncertain').checked;
+  const sMin = document.getElementById('rvSimMin').value.trim();
+  const sMax = document.getElementById('rvSimMax').value.trim();
+  const noSpk = selectedSpeakers.size === 0;
+  let active = '';
+  if (noSpk) {
+    if (!lbl && !mis && !unc && !sMin && !sMax) active = 'all';
+    else if (mis && !lbl && !unc && !sMin && !sMax) active = 'mismatch';
+    else if (unc && !lbl && !mis) active = 'uncertain';
+    else if (lbl === 'mixed' && !mis && !unc && !sMin && !sMax) active = 'mixed';
+    else if (lbl === 'external' && !mis && !unc && !sMin && !sMax) active = 'external';
+  }
+  document.querySelectorAll('#voicePresetChips .chip').forEach(btn => {
+    const isAct = btn.dataset.preset === active;
+    btn.classList.toggle('active', isAct);
+    btn.setAttribute('aria-pressed', String(isAct));
+  });
+}
+
+function applyVoicePreset(preset) {
+  // 保留场次、起止秒、关键词和锁定范围，只替换声纹条件。
+  selectedSpeakers.clear();
+  syncMemberChips();
+  const uncertain = preset === 'uncertain';
+  document.getElementById('speakerLabelFilter').value = ['mixed', 'external'].includes(preset) ? preset : '';
+  document.getElementById('rvMismatch').checked = preset === 'mismatch';
+  document.getElementById('rvUncertain').checked = uncertain;
+  document.getElementById('rvSimMin').value = uncertain ? '0.40' : '';
+  document.getElementById('rvSimMax').value = uncertain ? '0.56' : '';
+  const sort = { uncertain: 'boundary', mixed: 'date_desc', external: 'sim_desc' };
+  document.getElementById('sortFilter').value = sort[preset] ||
+    (document.getElementById('bvidFilter').value.trim() ? 'timeline' : 'date_desc');
+  syncVoicePresetChips();
+  return loadSubtitles(1);
 }
 
 async function loadStats() {
@@ -1247,93 +2330,198 @@ function renderPagerHtml(cur, total, fnName) {
   `;
 }
 
-function renderSearchCard(it) {
-  const cardMod = it.speaker_label === 'external' ? ' is-external' : '';
+function renderSubtitleCard(it, idx) {
+  const checked = subSelectedIds.has(it.id);
+  const cardMod = (checked ? ' is-selected' : '') + (it.speaker_label === 'external' ? ' is-external' : '');
+  const contentHtml = lastSearchQuery
+    ? highlight(it.content, lastSearchQuery, lastFuzzyExpanded)
+    : esc(it.content);
   return `
-    <div class="card${cardMod}" id="card-search-${it.id}">
+    <div class="card${cardMod}" id="card-sub-${it.id}">
       <div class="card-meta">
+        <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;color:var(--text);font-weight:600;">
+          <input type="checkbox" ${checked ? 'checked' : ''} onclick="toggleSubCheck(event, ${it.id}, ${idx})" />
+          <span class="sub-id-tag">#${it.id}</span>
+        </label>
         <span class="badge up">${esc(it.up_name)}</span>
         ${renderSpeakerBadge(it)}
         <span class="badge time">${esc(it.start_hms)} ~ ${esc(it.end_hms)}</span>
         <span>${esc(it.pub_date)}</span>
         <span><b>${esc(it.bvid)}</b> P${it.page}</span>
-        <span style="font-size:11.5px;color:#94a3b8;">#${it.id}</span>
       </div>
-      <div class="sub-text">${highlight(it.content, lastSearchQuery, lastFuzzyExpanded)}</div>
-      ${renderQuickSpeakerButtons(it, 'search')}
-      ${renderInlineEditorHtml(it, 'search')}
+      <div class="sub-text">${contentHtml}</div>
+      ${renderQuickSpeakerButtons(it)}
+      ${renderInlineEditorHtml(it)}
       <div class="card-foot">
         <div>${esc(it.title)}${it.part_title && it.part_title !== it.title ? ' · ' + esc(it.part_title) : ''}</div>
         <div class="card-actions">
-          <button class="btn sec sm" onclick="toggleInlineEdit(${it.id}, 'search')">校对字幕/来源</button>
-          <button class="btn sec sm" onclick="openResegmentSingle(${it.id}, 'search')">拆/重分句</button>
-          <button class="link-btn" onclick="toggleContext(${it.id}, '${esc(it.bvid)}', ${it.page}, ${it.start_sec}, 'search')">前后上下文(可批量改)</button>
+          <button class="btn sec sm" onclick="toggleInlineEdit(${it.id})">校对字幕/来源</button>
+          <button class="btn sec sm" onclick="openResegmentSingle(${it.id})">拆/重分句</button>
+          <button class="link-btn" onclick="toggleContext(${it.id}, '${esc(it.bvid)}', ${it.page}, ${it.start_sec})">前后上下文(可批量改)</button>
           <button class="link-btn" onclick="jumpToTimeline('${esc(it.bvid)}', ${it.page}, ${Math.max(0, Math.floor(it.start_sec - 30))})">时间轴校对</button>
           <button class="link-btn" onclick="copyText('${esc(it.jump_url)}', this)">复制链接</button>
           <a class="link-btn" href="${esc(it.jump_url)}" target="_blank" rel="noopener noreferrer">打开 B 站 (${esc(it.start_hms)}) ↗</a>
         </div>
       </div>
-      <div class="ctx-box hidden" id="ctx-search-${it.id}"></div>
+      <div class="ctx-box hidden" id="ctx-sub-${it.id}"></div>
     </div>
   `;
 }
 
-async function runSearch(page) {
-  if (!hasQuery()) { resetFilters(); return; }
-  currentPage = Math.max(1, page || 1);
-  const offset = (currentPage - 1) * pageLimit;
-  const q = document.getElementById('qInput').value.trim();
-  lastSearchQuery = q;
-
-  const params = new URLSearchParams();
-  if (q) params.set('q', q);
-  if (selectedUps.size > 0) params.set('up_name', Array.from(selectedUps).join(','));
-  const speakerSource = document.getElementById('speakerSourceFilter').value;
-  const df = document.getElementById('dateFrom').value;
-  const dt = document.getElementById('dateTo').value;
-  const bv = document.getElementById('bvidFilter').value.trim();
-  const sort = document.getElementById('sortFilter').value;
-  const fuzzy = document.getElementById('fuzzyToggle').checked;
-  if (speakerSource && speakerSource !== 'all') params.set('speaker_source', speakerSource);
-  if (df) params.set('date_from', df);
-  if (dt) params.set('date_to', dt);
-  if (bv) params.set('bvid', bv);
-  params.set('sort', sort);
-  params.set('fuzzy', fuzzy ? 'true' : 'false');
-  params.set('limit', pageLimit);
-  params.set('offset', offset);
-
-  const r = await fetch('/api/v1/search?' + params.toString());
-  const data = await r.json();
-  lastFuzzyExpanded = data.fuzzy_expanded || null;
-  const p = data.pagination;
-  totalPages = p.total_pages || 0;
-  const startNum = p.total === 0 ? 0 : p.offset + 1;
-  const endNum = p.offset + data.items.length;
-  let expNote = '';
-  if (data.fuzzy_expanded && Object.keys(data.fuzzy_expanded).length) {
-    const parts = Object.entries(data.fuzzy_expanded).map(([k, v]) => `${k} → ${v.join(' / ')}`);
-    expNote = ` ｜ 同音扩展：${parts.join('；')}`;
+function syncSubBatchBar() {
+  const bar = document.getElementById('subBatchBar');
+  const quickBtn = document.getElementById('subQuickSelectAllBtn');
+  const n = subSelectedIds.size;
+  document.getElementById('subSelectedCount').textContent = `已选 ${n} 条`;
+  bar.classList.toggle('hidden', n === 0);
+  if (quickBtn) {
+    quickBtn.classList.toggle('hidden', subItems.length === 0 || n === subItems.length);
   }
-  document.getElementById('searchSummary').textContent =
-    `共命中 ${p.total.toLocaleString()} 条字幕（当前显示 ${startNum} - ${endNum}）${expNote}`;
-  const pagerHtml = renderPagerHtml(currentPage, totalPages, 'runSearch');
-  document.getElementById('debugPagerTop').innerHTML = pagerHtml;
-  document.getElementById('debugPagerBottom').innerHTML = pagerHtml;
+}
 
-  const box = document.getElementById('searchResults');
-  lastSearchItems.clear();
-  if (!data.items.length) {
-    box.innerHTML = `<div class="panel empty">没有找到匹配的字幕记录。</div>`;
+function toggleSubCheck(event, subId, idx) {
+  const checked = event.target.checked;
+  if (event.shiftKey && subLastCheckedIdx >= 0 && subLastCheckedIdx !== idx) {
+    const a = Math.min(subLastCheckedIdx, idx);
+    const b = Math.max(subLastCheckedIdx, idx);
+    for (let i = a; i <= b; i++) {
+      if (checked) subSelectedIds.add(subItems[i].id);
+      else subSelectedIds.delete(subItems[i].id);
+    }
+    document.getElementById('subResults').innerHTML = subItems.map((it, i) => renderSubtitleCard(it, i)).join('');
+  } else {
+    if (checked) subSelectedIds.add(subId); else subSelectedIds.delete(subId);
+    const card = document.getElementById(`card-sub-${subId}`);
+    if (card) card.classList.toggle('is-selected', checked);
+  }
+  subLastCheckedIdx = idx;
+  syncSubBatchBar();
+}
+
+function selectAllSubtitles(flag) {
+  subSelectedIds = new Set(flag ? subItems.map(x => x.id) : []);
+  document.getElementById('subResults').innerHTML = subItems.map((it, i) => renderSubtitleCard(it, i)).join('');
+  syncSubBatchBar();
+}
+
+async function batchSetSelectedSpeaker(label, name) {
+  const ids = Array.from(subSelectedIds);
+  if (!ids.length) { showToast('请先勾选至少一条字幕', true); return; }
+  const r = await fetch('/api/v1/admin/subtitles/batch-speaker', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      subtitle_ids: ids,
+      speaker_label: label,
+      speaker_name: name || null,
+      note: '后台校对台批量修正声音来源'
+    })
+  });
+  const data = await r.json();
+  if (!r.ok) { showToast(data.detail || '批量修改失败', true); return; }
+  showToast(`已批量修正 ${data.updated} 条字幕的声音来源并锁定 ✓`);
+  subSelectedIds.clear();
+  await loadSubtitles(subPageNum);
+}
+
+function subtitleParams(page, limit) {
+  const voice = activeSubMode === 'voiceprint';
+  const params = new URLSearchParams({
+    mode: activeSubMode === 'locked' ? 'locked' : 'all',
+    limit, offset: (page - 1) * limit,
+    sort: document.getElementById('sortFilter').value,
+    include_locked: !voice || document.getElementById('rvIncludeLocked').checked,
+    fuzzy: document.getElementById('fuzzyToggle').checked
+  });
+  if (selectedUps.size) params.set('up_name', [...selectedUps].join(','));
+  if (selectedSpeakers.size) params.set('speaker_name', [...selectedSpeakers].join(','));
+  const fields = { q: 'qInput', bvid: 'bvidFilter', page: 'rvPage', speaker_label: 'speakerLabelFilter' };
+  if (voice) {
+    Object.assign(fields, { sim_min: 'rvSimMin', sim_max: 'rvSimMax', start_sec: 'rvStartSec', end_sec: 'rvEndSec' });
+    params.set('speaker_mismatch', document.getElementById('rvMismatch').checked);
+    params.set('uncertain_only', document.getElementById('rvUncertain').checked);
+  } else if (activeSubMode === 'locked') {
+    fields.lock_filter = 'lockFilter';
+  } else {
+    fields.date_from = 'dateFrom';
+    fields.date_to = 'dateTo';
+  }
+  for (const [key, id] of Object.entries(fields)) {
+    const value = document.getElementById(id).value.trim();
+    if (value) params.set(key, value);
+  }
+  return params;
+}
+
+async function loadSubtitles(page) {
+  subPageNum = Math.max(1, page || 1);
+  const limit = activeSubMode === 'subtitle' ? 25 : 40;
+  syncUncertainDefaults();
+  syncVoicePresetChips();
+  const params = subtitleParams(subPageNum, limit);
+  clearSubtitleResults('正在检索字幕…');
+  const requestId = subRequestId;
+  let data;
+  try {
+    const response = await fetch('/api/v1/admin/review/candidates?' + params);
+    data = await response.json();
+    if (!response.ok) {
+      throw new Error(typeof data.detail === 'string' ? data.detail : '请检查分 P、起止秒及相似度等筛选值。');
+    }
+  } catch (error) {
+    if (requestId === subRequestId) clearSubtitleResults('检索失败', error.message);
     return;
   }
-  data.items.forEach(it => lastSearchItems.set(it.id, it));
-  box.innerHTML = data.items.map(renderSearchCard).join('');
+  if (requestId !== subRequestId) return;
+  subTotalPages = Math.ceil(data.total / limit);
+  if (subPageNum > Math.max(1, subTotalPages)) return loadSubtitles(subTotalPages);
+  lastSearchQuery = params.get('q') || '';
+  lastFuzzyExpanded = data.fuzzy_expanded || {};
+  subItems = data.items;
+  subItems.forEach(it => subItemsMap.set(it.id, it));
+  const startNum = data.total ? data.offset + 1 : 0;
+  const endNum = data.offset + subItems.length;
+  const expansions = Object.entries(lastFuzzyExpanded).map(([k, v]) => `${k} → ${v.join(' / ')}`);
+  document.getElementById('subSummary').textContent =
+    `共命中 ${data.total.toLocaleString()} 条字幕（当前显示 ${startNum} - ${endNum}）` +
+    (expansions.length ? ' ｜ 同音扩展：' + expansions.join('；') : '');
+  const pagerHtml = renderPagerHtml(subPageNum, subTotalPages, 'loadSubtitles');
+  document.getElementById('subPagerTop').innerHTML = pagerHtml;
+  document.getElementById('subPagerBottom').innerHTML = pagerHtml;
+  document.getElementById('subResults').innerHTML = subItems.length
+    ? subItems.map(renderSubtitleCard).join('')
+    : '<div class="panel empty">当前筛选条件下没有字幕条目。</div>';
+  syncSubBatchBar();
+}
+
+function runSearch(page) { setSubMode('subtitle', { autoLoad: false }); return loadSubtitles(page); }
+function loadReviewQueue(page) { return loadSubtitles(page); }
+
+function openStreamFilters(mode, bvid, page) {
+  switchTab('search');
+  setSubMode(mode, { autoLoad: false });
+  clearFilterInputs();
+  document.getElementById('bvidFilter').value = bvid;
+  document.getElementById('rvPage').value = page || '';
+  window.scrollTo(0, 0);
+}
+
+function jumpToTimeline(bvid, page, startSec) {
+  openStreamFilters('voiceprint', bvid, page || 1);
+  document.getElementById('rvStartSec').value = startSec ?? '';
+  document.getElementById('rvIncludeLocked').checked = true;
+  document.getElementById('sortFilter').value = 'timeline';
+  return loadSubtitles(1);
+}
+
+function jumpToUncertain(bvid, page) {
+  openStreamFilters('voiceprint', bvid, page);
+  return applyVoicePreset('uncertain');
 }
 
 // ===== 上下文抽屉（支持勾选连续多条批量改声音来源 + 单条改正文） =====
-async function toggleContext(subId, bvid, page, startSec, scope) {
-  const el = document.getElementById(`ctx-${scope}-${subId}`);
+async function toggleContext(subId, bvid, page, startSec) {
+  const el = document.getElementById(`ctx-sub-${subId}`);
   if (!el) return;
   if (!el.classList.contains('hidden')) { el.classList.add('hidden'); return; }
   el.classList.remove('hidden');
@@ -1341,7 +2529,7 @@ async function toggleContext(subId, bvid, page, startSec, scope) {
   const r = await fetch(`/api/v1/videos/${encodeURIComponent(bvid)}/subtitles?page=${page}&start_sec=${Math.max(0, startSec - 25)}&end_sec=${startSec + 25}&limit=40`);
   const data = await r.json();
   if (!data.items || !data.items.length) { el.textContent = '暂无上下文数据'; return; }
-  const hostItem = lastSearchItems.get(subId) || rvItems.find(x => x.id === subId) || {};
+  const hostItem = subItemsMap.get(subId) || {};
   const enriched = data.items.map(x => ({
     ...x,
     bvid: x.bvid || bvid,
@@ -1351,11 +2539,11 @@ async function toggleContext(subId, bvid, page, startSec, scope) {
   ctxCache.set(subId, enriched);
   ctxSelectedMap.set(subId, new Set());
   ctxLastIdxMap.set(subId, -1);
-  renderContextBox(subId, scope);
+  renderContextBox(subId);
 }
 
-function renderContextBox(hostSubId, scope) {
-  const el = document.getElementById(`ctx-${scope}-${hostSubId}`);
+function renderContextBox(hostSubId) {
+  const el = document.getElementById(`ctx-sub-${hostSubId}`);
   const items = ctxCache.get(hostSubId);
   if (!el || !items) return;
   const sel = ctxSelectedMap.get(hostSubId) || new Set();
@@ -1364,15 +2552,15 @@ function renderContextBox(hostSubId, scope) {
   const toolbar = `
     <div class="ctx-toolbar">
       <span>上下文连续校对（可勾选或 Shift 连选，已选 <b>${selCount}</b> 条）：</span>
-      <button type="button" class="qspk-btn" onclick="ctxSelectAll(${hostSubId}, '${scope}', true)">全选</button>
-      <button type="button" class="qspk-btn" onclick="ctxSelectAll(${hostSubId}, '${scope}', false)">清空</button>
+      <button type="button" class="qspk-btn" onclick="ctxSelectAll(${hostSubId}, true)">全选</button>
+      <button type="button" class="qspk-btn" onclick="ctxSelectAll(${hostSubId}, false)">清空</button>
       ${selCount > 0 ? `
         <span style="margin-left:4px;">批量改选中为：</span>
-        ${MEMBERS.map(m => `<button type="button" class="qspk-btn" onclick="ctxBatchSpeaker(${hostSubId}, '${scope}', 'host', '${m}')">${m}原声</button>`).join('')}
-        <button type="button" class="qspk-btn" onclick="ctxBatchSpeaker(${hostSubId}, '${scope}', 'mixed', '')">含混音</button>
-        <button type="button" class="qspk-btn" onclick="ctxBatchSpeaker(${hostSubId}, '${scope}', 'external', '')">无关音轨</button>
-        <button type="button" class="qspk-btn" style="border-color:#2563eb;color:#1d4ed8;font-weight:600;" onclick="openResegmentFromCtx(${hostSubId}, '${scope}')">重分句/合并拆分</button>
-        <button type="button" class="qspk-btn" style="border-color:#fca5a5;color:#dc2626;" onclick="deleteSelectedFromCtx(${hostSubId}, '${scope}')">删除选中</button>
+        ${MEMBERS.map(m => `<button type="button" class="qspk-btn" onclick="ctxBatchSpeaker(${hostSubId}, 'host', '${m}')">${m}原声</button>`).join('')}
+        <button type="button" class="qspk-btn" onclick="ctxBatchSpeaker(${hostSubId}, 'mixed', '')">含混音</button>
+        <button type="button" class="qspk-btn" onclick="ctxBatchSpeaker(${hostSubId}, 'external', '')">无关音轨</button>
+        <button type="button" class="qspk-btn is-accent" onclick="openResegmentFromCtx(${hostSubId})">重分句/合并拆分</button>
+        <button type="button" class="qspk-btn is-danger" onclick="deleteSelectedFromCtx(${hostSubId})">删除选中</button>
       ` : ''}
     </div>
   `;
@@ -1386,11 +2574,11 @@ function renderContextBox(hostSubId, scope) {
     const extraVars = x.speaker_label === 'host' && t.color ? `--src-color:${t.color};--src-bg:${t.bg};--src-ink:${t.ink};` : '';
     return `
       <div class="ctx-line ${x.id === hostSubId ? 'hit' : ''}">
-        <input type="checkbox" ${checked} onclick="toggleCtxCheck(event, ${hostSubId}, '${scope}', ${x.id}, ${idx})" />
+        <input type="checkbox" ${checked} onclick="toggleCtxCheck(event, ${hostSubId}, ${x.id}, ${idx})" />
         <span class="ctx-ts">${Number(x.start_sec).toFixed(1)}s</span>
         <span class="badge ${cls}" style="${extraVars}font-size:11px;padding:1px 6px;">${esc(spkText)}${lockMark}</span>
         <span class="ctx-content">${esc(x.content)}</span>
-        <button type="button" class="link-btn" style="font-size:11.5px;" onclick="promptEditCtxContent(${hostSubId}, '${scope}', ${x.id})">改字</button>
+        <button type="button" class="link-btn" style="font-size:11.5px;" onclick="promptEditCtxContent(${hostSubId}, ${x.id})">改字</button>
       </div>
     `;
   }).join('');
@@ -1398,7 +2586,7 @@ function renderContextBox(hostSubId, scope) {
   el.innerHTML = toolbar + rowsHtml;
 }
 
-function toggleCtxCheck(event, hostSubId, scope, subId, idx) {
+function toggleCtxCheck(event, hostSubId, subId, idx) {
   const items = ctxCache.get(hostSubId) || [];
   const sel = ctxSelectedMap.get(hostSubId) || new Set();
   const checked = event.target.checked;
@@ -1414,17 +2602,17 @@ function toggleCtxCheck(event, hostSubId, scope, subId, idx) {
   }
   ctxLastIdxMap.set(hostSubId, idx);
   ctxSelectedMap.set(hostSubId, sel);
-  renderContextBox(hostSubId, scope);
+  renderContextBox(hostSubId);
 }
 
-function ctxSelectAll(hostSubId, scope, flag) {
+function ctxSelectAll(hostSubId, flag) {
   const items = ctxCache.get(hostSubId) || [];
   const sel = new Set(flag ? items.map(x => x.id) : []);
   ctxSelectedMap.set(hostSubId, sel);
-  renderContextBox(hostSubId, scope);
+  renderContextBox(hostSubId);
 }
 
-async function ctxBatchSpeaker(hostSubId, scope, label, name) {
+async function ctxBatchSpeaker(hostSubId, label, name) {
   const ids = Array.from(ctxSelectedMap.get(hostSubId) || []);
   if (!ids.length) return;
   const r = await fetch('/api/v1/admin/subtitles/batch-speaker', {
@@ -1442,14 +2630,14 @@ async function ctxBatchSpeaker(hostSubId, scope, label, name) {
       x.speaker_label = label;
       x.speaker_name = (label === 'external' || label === 'unknown') ? '' : (name || x.speaker_name || '');
       x.speaker_locked = 1;
-      applyUpdatedItemToViews(x, 'ctx-' + scope);
+      applyUpdatedItemToViews(x);
     }
   });
   ctxSelectedMap.set(hostSubId, new Set());
-  renderContextBox(hostSubId, scope);
+  renderContextBox(hostSubId);
 }
 
-async function promptEditCtxContent(hostSubId, scope, subId) {
+async function promptEditCtxContent(hostSubId, subId) {
   const items = ctxCache.get(hostSubId) || [];
   const target = items.find(x => x.id === subId);
   if (!target) return;
@@ -1463,187 +2651,7 @@ async function promptEditCtxContent(hostSubId, scope, subId) {
   const data = await r.json();
   if (!r.ok) { showToast(data.detail || '改字失败', true); return; }
   showToast('字幕已更新并锁定 ✓');
-  applyUpdatedItemToViews(data.subtitle, 'ctx-' + scope);
-}
-
-// ===== 2. 集中校对台（声纹灰色边界 / 混音 / 时间轴批量） =====
-function onReviewModeChange() {
-  const mode = document.getElementById('rvMode').value;
-  document.getElementById('rvSimRangeWrap').classList.toggle('hidden', mode !== 'uncertain');
-  document.getElementById('rvTimeRangeWrap').classList.toggle('hidden', mode !== 'timeline');
-  if (mode !== 'timeline' || document.getElementById('rvBvid').value.trim()) {
-    loadReviewQueue(1);
-  }
-}
-
-function jumpToTimeline(bvid, page, startSec) {
-  document.getElementById('rvMode').value = 'timeline';
-  document.getElementById('rvBvid').value = bvid;
-  document.getElementById('rvPage').value = page || 1;
-  document.getElementById('rvStartSec').value = startSec != null ? startSec : '';
-  document.getElementById('rvEndSec').value = '';
-  document.getElementById('rvIncludeLocked').checked = true;
-  document.getElementById('rvSimRangeWrap').classList.add('hidden');
-  document.getElementById('rvTimeRangeWrap').classList.remove('hidden');
-  switchTab('review');
-  loadReviewQueue(1);
-}
-
-function jumpToUncertain(bvid, page) {
-  document.getElementById('rvMode').value = 'uncertain';
-  document.getElementById('rvBvid').value = bvid;
-  document.getElementById('rvPage').value = page || '';
-  document.getElementById('rvStartSec').value = '';
-  document.getElementById('rvEndSec').value = '';
-  document.getElementById('rvSimRangeWrap').classList.remove('hidden');
-  document.getElementById('rvTimeRangeWrap').classList.add('hidden');
-  switchTab('review');
-  loadReviewQueue(1);
-}
-
-function renderReviewCard(it, idx) {
-  const checked = rvSelectedIds.has(it.id);
-  const cardMod = (checked ? ' is-selected' : '') + (it.speaker_label === 'external' ? ' is-external' : '');
-  return `
-    <div class="card${cardMod}" id="card-review-${it.id}">
-      <div class="card-meta">
-        <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;color:var(--text);font-weight:600;">
-          <input type="checkbox" ${checked ? 'checked' : ''} onclick="toggleReviewCheck(event, ${it.id}, ${idx})" />
-          #${it.id}
-        </label>
-        <span class="badge up">${esc(it.up_name)}</span>
-        ${renderSpeakerBadge(it)}
-        <span class="badge time">${esc(it.start_hms)} ~ ${esc(it.end_hms)}</span>
-        <span>${esc(it.pub_date)}</span>
-        <span><b>${esc(it.bvid)}</b> P${it.page}</span>
-      </div>
-      <div class="sub-text">${esc(it.content)}</div>
-      ${renderQuickSpeakerButtons(it, 'review')}
-      ${renderInlineEditorHtml(it, 'review')}
-      <div class="card-foot">
-        <div>${esc(it.title)}${it.part_title && it.part_title !== it.title ? ' · ' + esc(it.part_title) : ''}</div>
-        <div class="card-actions">
-          <button class="btn sec sm" onclick="toggleInlineEdit(${it.id}, 'review')">校对字幕/来源</button>
-          <button class="btn sec sm" onclick="openResegmentSingle(${it.id}, 'review')">拆/重分句</button>
-          <button class="link-btn" onclick="toggleContext(${it.id}, '${esc(it.bvid)}', ${it.page}, ${it.start_sec}, 'review')">前后上下文</button>
-          <a class="link-btn" href="${esc(it.jump_url)}" target="_blank" rel="noopener noreferrer">打开 B 站 (${esc(it.start_hms)}) ↗</a>
-        </div>
-      </div>
-      <div class="ctx-box hidden" id="ctx-review-${it.id}"></div>
-    </div>
-  `;
-}
-
-function syncReviewBatchBar() {
-  const bar = document.getElementById('rvBatchBar');
-  const n = rvSelectedIds.size;
-  document.getElementById('rvSelectedCount').textContent = `已选 ${n} 条`;
-  bar.classList.toggle('hidden', rvItems.length === 0);
-}
-
-function toggleReviewCheck(event, subId, idx) {
-  const checked = event.target.checked;
-  if (event.shiftKey && rvLastCheckedIdx >= 0 && rvLastCheckedIdx !== idx) {
-    const a = Math.min(rvLastCheckedIdx, idx);
-    const b = Math.max(rvLastCheckedIdx, idx);
-    for (let i = a; i <= b; i++) {
-      if (checked) rvSelectedIds.add(rvItems[i].id);
-      else rvSelectedIds.delete(rvItems[i].id);
-    }
-    document.getElementById('rvList').innerHTML = rvItems.map((it, i) => renderReviewCard(it, i)).join('');
-  } else {
-    if (checked) rvSelectedIds.add(subId); else rvSelectedIds.delete(subId);
-    const card = document.getElementById(`card-review-${subId}`);
-    if (card) card.classList.toggle('is-selected', checked);
-  }
-  rvLastCheckedIdx = idx;
-  syncReviewBatchBar();
-}
-
-function selectAllReview(flag) {
-  rvSelectedIds = new Set(flag ? rvItems.map(x => x.id) : []);
-  document.getElementById('rvList').innerHTML = rvItems.map((it, i) => renderReviewCard(it, i)).join('');
-  syncReviewBatchBar();
-}
-
-async function batchSetReviewSpeaker(label, name) {
-  const ids = Array.from(rvSelectedIds);
-  if (!ids.length) { showToast('请先勾选至少一条字幕', true); return; }
-  const r = await fetch('/api/v1/admin/subtitles/batch-speaker', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      subtitle_ids: ids,
-      speaker_label: label,
-      speaker_name: name || null,
-      note: '集中校对台批量修正声音来源'
-    })
-  });
-  const data = await r.json();
-  if (!r.ok) { showToast(data.detail || '批量修改失败', true); return; }
-  showToast(`已批量修正 ${data.updated} 条字幕的声音来源并锁定 ✓`);
-  rvSelectedIds.clear();
-  await loadReviewQueue(rvPageNum);
-}
-
-async function loadReviewQueue(page) {
-  rvPageNum = Math.max(1, page || 1);
-  const mode = document.getElementById('rvMode').value;
-  const bvid = document.getElementById('rvBvid').value.trim();
-  if (mode === 'timeline' && !bvid) {
-    document.getElementById('rvSummary').textContent = '按场次时间轴顺序校对模式请先输入 BV 号（或从「已入库场次」点时间轴校对进入）';
-    document.getElementById('rvList').innerHTML = '<div class="panel empty">请输入 BV 号后再点击「加载队列」。</div>';
-    document.getElementById('rvBatchBar').classList.add('hidden');
-    return;
-  }
-
-  const params = new URLSearchParams({
-    mode,
-    limit: String(rvLimit),
-    offset: String((rvPageNum - 1) * rvLimit),
-    include_locked: document.getElementById('rvIncludeLocked').checked ? 'true' : 'false'
-  });
-  const up = document.getElementById('rvUp').value;
-  const pNum = document.getElementById('rvPage').value.trim();
-  const sMin = document.getElementById('rvSimMin').value.trim();
-  const sMax = document.getElementById('rvSimMax').value.trim();
-  const stSec = document.getElementById('rvStartSec').value.trim();
-  const edSec = document.getElementById('rvEndSec').value.trim();
-  if (up) params.set('up_name', up);
-  if (bvid) params.set('bvid', bvid);
-  if (pNum) params.set('page', pNum);
-  if (mode === 'uncertain') {
-    if (sMin) params.set('sim_min', sMin);
-    if (sMax) params.set('sim_max', sMax);
-  }
-  if (mode === 'timeline') {
-    if (stSec) params.set('start_sec', stSec);
-    if (edSec) params.set('end_sec', edSec);
-  }
-
-  const r = await fetch('/api/v1/admin/review/candidates?' + params.toString());
-  const data = await r.json();
-  if (!r.ok) { showToast(data.detail || '加载队列失败', true); return; }
-
-  rvItems = data.items || [];
-  rvSelectedIds.clear();
-  rvLastCheckedIdx = -1;
-  rvTotalPages = data.total > 0 ? Math.ceil(data.total / rvLimit) : 0;
-  const startNum = data.total === 0 ? 0 : data.offset + 1;
-  const endNum = data.offset + rvItems.length;
-  document.getElementById('rvSummary').textContent =
-    `共 ${data.total.toLocaleString()} 条待审校字幕（显示 ${startNum} - ${endNum}）`;
-  const pagerHtml = renderPagerHtml(rvPageNum, rvTotalPages, 'loadReviewQueue');
-  document.getElementById('rvPagerTop').innerHTML = pagerHtml;
-  document.getElementById('rvPagerBottom').innerHTML = pagerHtml;
-
-  const box = document.getElementById('rvList');
-  if (!rvItems.length) {
-    box.innerHTML = '<div class="panel empty">当前筛选条件下没有待校对条目。</div>';
-  } else {
-    box.innerHTML = rvItems.map((it, idx) => renderReviewCard(it, idx)).join('');
-  }
-  syncReviewBatchBar();
+  applyUpdatedItemToViews(data.subtitle);
 }
 
 // ===== 3. 错词表管理（查看 / 预览 / 新增 / 编辑 / 删除 + 模糊词组） =====
@@ -1830,7 +2838,7 @@ function renderRulePreviewResult(titleHtml, matchedCount, lockedSkipped, extraTe
   box.classList.remove('hidden');
   const samplesHtml = (samples || []).length
     ? samples.map(s => `
-        <div style="padding:6px 0;border-bottom:1px dashed #e5e7eb;font-size:13px;">
+        <div class="preview-sample-row">
           <span class="badge up">${esc(s.up)}</span>
           ${s.bvid ? `<span style="color:var(--muted);">${esc(s.bvid)}${s.page ? ' P' + s.page : ''}${s.pub_date ? ' · ' + esc(s.pub_date) : ''}</span>` : ''}<br/>
           <span class="diff-old">${esc(s.old)}</span> → <span class="diff-new">${esc(s.new)}</span>
@@ -2325,7 +3333,7 @@ async function revertEdit(editId) {
   if (!r.ok) { showToast(data.detail || '回滚失败', true); return; }
   const extra = data.restored_count ? `（已恢复 ${data.restored_count} 条原字幕）` : '';
   showToast(`已回滚校对记录 #${editId}${extra} ✓`);
-  if (data.subtitle) applyUpdatedItemToViews(data.subtitle, 'search');
+  if (data.subtitle) applyUpdatedItemToViews(data.subtitle);
   loadEdits(edPageNum);
   loadStats();
 }
@@ -2339,7 +3347,7 @@ let rsState = {
   upName: '',
   winStart: 0,
   winEnd: 0,
-  originScope: 'search',
+  originScope: 'sub',
   originHostSubId: null
 };
 
@@ -2352,40 +3360,38 @@ function fmtSecHmsShort(sec) {
   return h > 0 ? `${h}:${pad(m)}:${pad(rem)}` : `${pad(m)}:${pad(rem)}`;
 }
 
-function openResegmentSingle(subId, scope) {
-  const item = scope === 'review'
-    ? rvItems.find(x => x.id === subId)
-    : lastSearchItems.get(subId);
+function openResegmentSingle(subId) {
+  const item = subItemsMap.get(subId);
   if (!item) { showToast('未找到该字幕记录', true); return; }
-  openResegmentModal([item], scope, null);
+  openResegmentModal([item], 'sub', null);
 }
 
-function openResegmentFromReview() {
-  const picked = rvItems.filter(x => rvSelectedIds.has(x.id));
+function openResegmentFromSelection() {
+  const picked = subItems.filter(x => subSelectedIds.has(x.id));
   if (!picked.length) { showToast('请先勾选至少一条字幕', true); return; }
-  openResegmentModal(picked, 'review', null);
+  openResegmentModal(picked, 'sub', null);
 }
 
-function openResegmentFromCtx(hostSubId, scope) {
+function openResegmentFromCtx(hostSubId) {
   const list = ctxCache.get(hostSubId) || [];
   const sel = ctxSelectedMap.get(hostSubId) || new Set();
   const picked = list.filter(x => sel.has(x.id));
   if (!picked.length) { showToast('请先在上下文中勾选至少一条字幕', true); return; }
-  openResegmentModal(picked, 'ctx-' + scope, hostSubId);
+  openResegmentModal(picked, 'ctx', hostSubId);
 }
 
-async function deleteSelectedFromReview() {
-  const picked = rvItems.filter(x => rvSelectedIds.has(x.id));
+async function deleteSelectedSubtitles() {
+  const picked = subItems.filter(x => subSelectedIds.has(x.id));
   if (!picked.length) { showToast('请先勾选至少一条要删除的字幕', true); return; }
-  await quickDeleteSubtitles(picked, 'review', null);
+  await quickDeleteSubtitles(picked, 'sub', null);
 }
 
-async function deleteSelectedFromCtx(hostSubId, scope) {
+async function deleteSelectedFromCtx(hostSubId) {
   const list = ctxCache.get(hostSubId) || [];
   const sel = ctxSelectedMap.get(hostSubId) || new Set();
   const picked = list.filter(x => sel.has(x.id));
   if (!picked.length) { showToast('请先在上下文中勾选要删除的字幕', true); return; }
-  await quickDeleteSubtitles(picked, 'ctx-' + scope, hostSubId);
+  await quickDeleteSubtitles(picked, 'ctx', hostSubId);
 }
 
 async function quickDeleteSubtitles(items, originScope, originHostSubId) {
@@ -2646,20 +3652,14 @@ async function submitResegmentModal() {
 
 async function refreshAfterResegment(originScope, originHostSubId, sampleItem) {
   await loadStats();
-  if (originScope === 'review') {
-    rvSelectedIds.clear();
-    await loadReviewQueue(rvPageNum);
-  } else if (originScope === 'search') {
-    if (hasQuery()) await runSearch(currentPage);
-  } else if (originScope && originScope.startsWith('ctx-') && originHostSubId != null) {
-    const baseScope = originScope.slice(4);
-    const el = document.getElementById(`ctx-${baseScope}-${originHostSubId}`);
-    if (el && sampleItem) {
+  subSelectedIds.clear();
+  await loadSubtitles(subPageNum);
+  if (originScope === 'ctx' && originHostSubId != null && sampleItem) {
+    const el = document.getElementById(`ctx-sub-${originHostSubId}`);
+    if (el) {
       el.classList.add('hidden');
-      await toggleContext(originHostSubId, sampleItem.bvid, sampleItem.page, sampleItem.start_sec, baseScope);
+      await toggleContext(originHostSubId, sampleItem.bvid, sampleItem.page, sampleItem.start_sec);
     }
-    if (baseScope === 'review') await loadReviewQueue(rvPageNum);
-    else if (hasQuery()) await runSearch(currentPage);
   }
 }
 
@@ -2703,9 +3703,8 @@ async function loadVideos() {
 }
 
 function searchByBvid(bvid) {
-  document.getElementById('bvidFilter').value = bvid;
-  switchTab('search');
-  runSearch(1);
+  openStreamFilters('subtitle', bvid);
+  return loadSubtitles(1);
 }
 
 async function triggerOptimizeDb() {
@@ -2859,8 +3858,8 @@ function renderBackfillPrecheckWarning(pre, body) {
   if (already.length && !body.force) {
     const pgList = already.map(x => `P${x.page}(${x.line_count}句)`).join('、');
     alreadyHtml = `
-      <div class="bf-cand-item" style="border-color:#fca5a5;background:#fef2f2;">
-        <b style="color:#b91c1c;">同 BV 已在主库中存在：</b>${esc(pgList)}。若未勾选「强制重录」，已有分 P 会被自动跳过。
+      <div class="bf-cand-item is-danger">
+        <b class="bf-cand-danger-title">同 BV 已在主库中存在：</b>${esc(pgList)}。若未勾选「强制重录」，已有分 P 会被自动跳过。
       </div>
     `;
   }
@@ -2870,10 +3869,10 @@ function renderBackfillPrecheckWarning(pre, body) {
     candHtml = `<div style="margin-top:6px;font-weight:600;">主库中同成员相近日期/时长场次（共 ${cands.length} 条）：</div>` +
       cands.map(c => {
         const badge = c.severity === 'high'
-          ? '<span class="badge" style="background:#fee2e2;color:#b91c1c;">高度疑似重复</span>'
-          : '<span class="badge" style="background:#fef3c7;color:#92400e;">日期/标题相近</span>';
+          ? '<span class="badge badge-sev-high">高度疑似重复</span>'
+          : '<span class="badge badge-sev-mid">日期/标题相近</span>';
         const matchedPagesHtml = (Array.isArray(c.matched_pages) && c.matched_pages.length)
-          ? `<span class="badge" style="background:#ffedd5;color:#9a3412;">命中分 P: ${esc(c.matched_pages.map(p => 'P' + p).join('/'))}</span>`
+          ? `<span class="badge badge-sev-page">命中分 P: ${esc(c.matched_pages.map(p => 'P' + p).join('/'))}</span>`
           : '';
         const reasons = (c.reasons || []).join(' · ');
         return `
@@ -2884,7 +3883,7 @@ function renderBackfillPrecheckWarning(pre, body) {
               <a class="link-btn" style="font-weight:600;padding:0;" href="${esc(c.video_url)}" target="_blank" rel="noopener noreferrer">${esc(c.bvid)} ↗</a>
               <span>日期 ${esc(c.pub_date)}</span>
               <span>· ${c.page_count} 分 P · ${esc(formatDurationZh(c.total_duration_sec))} · ${Number(c.total_lines || 0).toLocaleString()} 句字幕</span>
-              ${reasons ? `<span style="color:#b45309;">（${esc(reasons)}）</span>` : ''}
+              ${reasons ? `<span class="bf-reason-text">（${esc(reasons)}）</span>` : ''}
             </div>
             <div style="color:var(--text);">${esc(c.title)}</div>
           </div>
@@ -2899,7 +3898,7 @@ function renderBackfillPrecheckWarning(pre, body) {
     <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
       <button class="btn sec sm" onclick="cancelBackfillPrecheck()">取消（不补录）</button>
       <button class="btn ok sm" onclick="confirmProceedBackfill()">仍执意补录（走隔离暂存 + FTS5 查重）</button>
-      <span style="font-size:11.5px;color:#92400e;">继续后将仅在独立暂存库转录，转录完还会自动执行主库 FTS5 文本重合拦截，绝不直接污染主库。</span>
+      <span class="bf-hint-text">继续后将仅在独立暂存库转录，转录完还会自动执行主库 FTS5 文本重合拦截，绝不直接污染主库。</span>
     </div>
   `;
   box.classList.remove('hidden');
@@ -2945,7 +3944,7 @@ function renderBackfillDuplicateCard(st) {
   const cleanPages = Array.isArray(rep.clean_pages) ? rep.clean_pages : [];
   const isPartial = Boolean(rep.is_partial_duplicate && cleanPages.length);
   const partialHtml = isPartial
-    ? `<div style="margin-top:4px;padding:6px 8px;border-radius:6px;background:#fff7ed;border:1px solid #fdba74;color:#9a3412;">
+    ? `<div class="bf-partial-note">
          <b>分 P 级识别结果：</b>重复分 P：<b>${esc(dupPages.map(p => 'P' + p).join('、'))}</b>；无重复分 P：<b>${esc(cleanPages.map(p => 'P' + p).join('、'))}</b>（建议仅入库无重复分 P，自动跳过并清理重复分 P）。
        </div>`
     : '';
@@ -2980,7 +3979,7 @@ function renderBackfillDuplicateCard(st) {
         <tbody>${rowsHtml}</tbody>
       </table>
     ` : ''}
-    <div style="font-size:11.5px;color:#9a3412;margin-top:8px;">
+    <div class="bf-hint-text" style="margin-top:8px;">
       当前中间结果仅保存在独立暂存库 <code>data/manual_backfill_staging.db</code>，本地主库与云端公网均完全未受影响。
     </div>
     <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
@@ -3242,12 +4241,17 @@ async function pollBackfillStatus() {
   } catch {}
 }
 
-document.getElementById('qInput').addEventListener('keydown', e => { if (e.key === 'Enter') runSearch(1); });
-document.getElementById('bvidFilter').addEventListener('keydown', e => { if (e.key === 'Enter') runSearch(1); });
-document.getElementById('rvBvid').addEventListener('keydown', e => { if (e.key === 'Enter') loadReviewQueue(1); });
+['qInput', 'bvidFilter', 'rvPage', 'rvSimMin', 'rvSimMax', 'rvStartSec', 'rvEndSec'].forEach(id => {
+  const el = document.getElementById(id);
+  if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') loadSubtitles(1); });
+});
 document.getElementById('edBvid').addEventListener('keydown', e => { if (e.key === 'Enter') loadEdits(1); });
 document.getElementById('bfVideo').addEventListener('keydown', e => { if (e.key === 'Enter') startManualBackfill(); });
 
+initMemberChips('upChips', selectedUps);
+initMemberChips('speakerChips', selectedSpeakers);
+syncModeFilterUi();
+resetFilters();
 loadStats();
 checkAuth();
 </script>
