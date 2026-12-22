@@ -1,242 +1,279 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="description" content="四禧丸子直播语料库检索：覆盖沐霂、又一、恬豆、梨安直播回放 AI 字幕，面向二创剪辑与粉丝的毫秒级台词与热梗检索工具。" />
-  <title>四禧丸子直播语料库 · 直播回放台词与热梗检索</title>
-  <link rel="stylesheet" href="./styles.css?v=20261216a" />
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#F6F5F1">
+<script>
+(()=>{
+ const key='sixiwanzi.editorial.theme';
+ const page=document.documentElement;
+ const meta=document.querySelector('meta[name="theme-color"]');
+ function apply(theme){
+  page.dataset.theme=theme;
+  if(meta)meta.content=theme==='dark'?'#161618':'#F6F5F1';
+ }
+ let theme='light';
+ try{if(localStorage.getItem(key)==='dark')theme='dark'}catch{}
+ apply(theme);
+ document.addEventListener('DOMContentLoaded',()=>{
+  const button=document.getElementById('themeToggle');
+  if(!button)return;
+  const label=button.querySelector('span');
+  function sync(){
+   label.textContent=page.dataset.theme==='dark'?'浅色':'深色';
+   button.setAttribute('aria-label','切换到'+label.textContent+'模式');
+  }
+  sync();
+  button.addEventListener('click',()=>{
+   apply(page.dataset.theme==='dark'?'light':'dark');
+   sync();
+   try{localStorage.setItem(key,page.dataset.theme)}catch{}
+  });
+ });
+})();
+</script>
+<title>四禧丸子 · 直播语料库</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div class="spectrum-bar" aria-hidden="true"></div>
-
-  <header class="site-header">
-    <div class="header-inner">
-      <div class="brand" id="brandHome" role="button" tabindex="0" title="返回首页总览">
-        <div class="brand-mark" aria-hidden="true">
-          <span style="background:var(--c-mumu)"></span>
-          <span style="background:var(--c-youyi)"></span>
-          <span style="background:var(--c-tiandou)"></span>
-          <span style="background:var(--c-lian)"></span>
-        </div>
-        <div>
-          <h1 class="brand-title">四禧丸子直播语料库</h1>
-          <span class="brand-sub">沐霂 · 又一 · 恬豆 · 梨安 直播回放 AI 字幕检索</span>
-        </div>
-      </div>
-
-      <nav class="header-nav" aria-label="站点导航">
-        <button type="button" class="nav-btn" id="aboutBtn">关于与致谢</button>
-      </nav>
-    </div>
+<main id="landing">
+ <section id="home" aria-label="搜索直播字幕">
+  <header class="mast">
+   <a href="#home" class="brand"><img src="images/logo.webp" alt="四禧丸子"><h1>直播语料库</h1></a>
+   <div id="mastActions">
+    <button id="guideButton" type="button" aria-label="使用说明" aria-haspopup="dialog" aria-controls="guide">
+     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M9 9a3 3 0 1 1 4.8 2.4c-1.1.8-1.8 1.3-1.8 2.6m0 3h.01"/></svg>
+     <span>使用说明</span>
+    </button>
+    <button id="themeToggle" type="button" aria-label="切换到深色模式">
+     <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 14.1A9 9 0 0 1 9.9 3.2a9 9 0 1 0 10.9 10.9Z"/></svg>
+     <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.6"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4.2 4.2l2.1 2.1m11.4 11.4 2.1 2.1M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>
+     <span>深色</span>
+    </button>
+   </div>
   </header>
-
-  <main class="main-wrap">
-    <section class="search-panel" aria-label="字幕检索条件">
-      <form class="search-box-row" id="searchForm">
-        <div class="input-shell">
-          <span class="input-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="11" cy="11" r="8"></circle>
-              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-            </svg>
-          </span>
-          <input
-            id="qInput"
-            class="search-input"
-            type="text"
-            autocomplete="off"
-            placeholder="搜台词、搜热梗、搜名场面… 如：黑话 / 爆 / 羞死了 / 四禧丸子（空格分隔多词）"
-          />
-          <button type="button" id="clearInputBtn" class="clear-btn hidden" aria-label="清空输入">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-              <line x1="18" y1="6" x2="6" y2="18"></line>
-              <line x1="6" y1="6" x2="18" y2="18"></line>
-            </svg>
-          </button>
-        </div>
-        <button type="submit" class="btn btn-primary">开始检索</button>
-        <button type="button" id="resetBtn" class="btn btn-ghost">重置</button>
-      </form>
-
-      <div class="member-strip" id="memberStrip" role="group" aria-label="按成员多选筛选"></div>
-
-      <div class="filters-bar">
-        <label class="filter-item">
-          <span>起始日期</span>
-          <input id="dateFrom" type="date" />
-        </label>
-
-        <label class="filter-item">
-          <span>截止日期</span>
-          <input id="dateTo" type="date" />
-        </label>
-
-        <label class="filter-item">
-          <span>BV号</span>
-          <input id="bvidFilter" type="text" placeholder="限定单个 BV1..." style="width:136px;" />
-        </label>
-
-        <label class="filter-item">
-          <span>排序</span>
-          <select id="sortFilter">
-            <option value="date_desc">发布日期倒序</option>
-            <option value="date_asc">发布日期正序</option>
-            <option value="relevance">关键词相关度</option>
-          </select>
-        </label>
-
-        <label class="filter-item">
-          <span>每页</span>
-          <select id="pageSizeFilter">
-            <option value="20" selected>20 条</option>
-            <option value="50">50 条</option>
-            <option value="100">100 条</option>
-          </select>
-        </label>
-
-        <label class="filter-item" title="按四位成员声纹识别结果筛选台词声音来源">
-          <span>声音来源</span>
-          <select id="speakerSourceFilter">
-            <option value="all" selected>全部来源</option>
-            <option value="host">仅主播原声</option>
-            <option value="external">仅主播无关音轨</option>
-          </select>
-        </label>
-
-        <label class="fuzzy-check" title="自动同时匹配同音字与常见别称，例如搜 四禧丸子 同时命中 四喜丸子，搜 小沐标 同时命中 小目标">
-          <input id="fuzzyToggle" type="checkbox" checked />
-          <span>同音/别称模糊扩展</span>
-        </label>
-      </div>
-    </section>
-
-    <!-- 默认首页总览态（不展示全量字幕，避免加载卡顿） -->
-    <section class="landing-board" id="landingBoard" aria-label="语料库总览与快捷入口">
-      <div class="announcement-card hidden" id="announcementCard" aria-label="站点公告与更新动态">
-        <div class="announcement-head">
-          <div class="announcement-title">
-            <span class="announcement-dot" aria-hidden="true"></span>
-            <span>站点公告 · 更新动态</span>
-          </div>
-          <span class="announcement-meta" id="announcementMeta"></span>
-        </div>
-        <ul class="announcement-list" id="announcementList"></ul>
-        <button type="button" class="announcement-toggle hidden" id="announcementToggle">展开更多公告</button>
-      </div>
-
-      <div class="notice-banner" role="note">
-        <strong>检索提示：</strong>已通过四成员声纹识别的场次会在台词卡片上标注「<strong>某某原声</strong> / <strong>主播无关音轨</strong>」，可使用上方「声音来源」筛选；未识别的早期回放请结合原片核对发言人。
-      </div>
-
-      <div class="stats-strip">
-        <div class="stat-card">
-          <div class="stat-label">已收录纠错字幕</div>
-          <div class="stat-value" id="statTotalLines">—</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-label">覆盖有效回放分P</div>
-          <div class="stat-value" id="statTotalParts">—</div>
-        </div>
-        <div class="stat-card stat-card-wide">
-          <div class="stat-label">收录时间跨度（实时同步）</div>
-          <div class="stat-value stat-value-date" id="statDateRange">—</div>
-          <div class="stat-latest" id="statLatestVideo"></div>
-          <div class="stat-sub" id="statUpdatedAt"></div>
-        </div>
-      </div>
-
-      <div>
-        <div class="section-head">
-          <h2>按成员进入检索</h2>
-          <span>点击成员卡片按应援色切换筛选，输入关键词即可直达对应台词</span>
-        </div>
-        <div class="member-grid" id="memberGrid"></div>
-      </div>
-    </section>
-
-    <!-- 检索结果态（含页面上方与下方双翻页/选页栏） -->
-    <section class="results-section hidden" id="resultsSection" aria-label="检索结果">
-      <div class="result-summary-bar">
-        <span id="resultSummaryText">—</span>
-        <span id="expandedHint" class="expanded-hint hidden"></span>
-      </div>
-
-      <div class="pager-bar hidden" id="pagerTop" aria-label="顶部翻页导航"></div>
-
-      <div class="hit-list" id="hitList"></div>
-
-      <div class="pager-bar hidden" id="pagerBottom" aria-label="底部翻页导航"></div>
-    </section>
-  </main>
-
-  <footer class="site-footer">
-    <div class="footer-inner">
-      <div>四禧丸子直播语料库 · 基于 <a id="footerUpstreamLink" href="https://github.com/RicojrH/zhijiang-database" target="_blank" rel="noopener noreferrer">zhijiang-database</a>（原作者 @没品人类之一）改造</div>
-      <div class="footer-links">
-        <span>维护者：<a id="footerAuthorLink" href="https://github.com/M1NGrr" target="_blank" rel="noopener noreferrer">M1NG</a></span>
-        <a id="footerGithubLink" href="https://github.com/M1NGrr/SiXiWanZi-Database-Test" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
-        <a href="#" id="footerAboutBtn">关于与致谢</a>
-        <a id="footerIcpLink" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">京ICP备2026088416号-1</a>
-      </div>
+  <div class="frame">
+   <img class="scene" alt="禧运楼门前" fetchpriority="high" src="images/hero.webp">
+   <form class="finder" id="finder" role="search">
+    <div class="bar">
+     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7.2"/><path d="m15.5 15.5 6 6"/></svg>
+     <input id="query" type="search" aria-label="搜索直播字幕" placeholder="搜一句台词，或一个梗" autocomplete="off">
+     <button type="button" id="clearQuery" class="clear-q" aria-label="清空输入" hidden><svg viewBox="0 0 24 24" stroke-width="1.6" aria-hidden="true"><path d="M3 3l18 18M21 3 3 21"/></svg></button>
+     <button class="filter" type="button" id="filterButton" aria-label="筛选" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg>筛选</button>
+     <button class="go" type="submit" aria-label="搜索"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></button>
     </div>
-  </footer>
-
-  <!-- 作者与开源致谢弹窗 -->
-  <div class="modal-backdrop hidden" id="aboutModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
-    <div class="modal-card">
-      <div class="modal-head">
-        <h3 id="modalTitle">关于四禧丸子直播语料库与致谢</h3>
-        <button type="button" class="nav-btn" id="closeModalBtn">关闭</button>
-      </div>
-      <div class="info-list">
-        <div class="info-row">
-          <span>本站维护者</span>
-          <a id="modalAuthorLink" href="https://github.com/M1NGrr" target="_blank" rel="noopener noreferrer">M1NG</a>
-        </div>
-        <div class="info-row">
-          <span>本站 GitHub 仓库</span>
-          <a id="modalGithubLink" href="https://github.com/M1NGrr/SiXiWanZi-Database-Test" target="_blank" rel="noopener noreferrer">https://github.com/M1NGrr/SiXiWanZi-Database-Test</a>
-        </div>
-        <div class="info-row">
-          <span>上游开源项目（MIT）</span>
-          <a id="modalUpstreamRepoLink" href="https://github.com/RicojrH/zhijiang-database" target="_blank" rel="noopener noreferrer">RicojrH/zhijiang-database</a>
-        </div>
-        <div class="info-row">
-          <span>上游原作者</span>
-          <a id="modalUpstreamAuthorLink" href="https://space.bilibili.com/396896138" target="_blank" rel="noopener noreferrer">B站 @没品人类之一</a>
-        </div>
-        <div class="info-row">
-          <span>场次核对参考（CC BY-NC-SA 4.0）</span>
-          <a href="https://github.com/QianQiuZy/VR_douchong" target="_blank" rel="noopener noreferrer">QianQiuZy/VR_douchong</a>
-        </div>
-      </div>
-      <div class="thanks-block">
-        <div class="thanks-title">民间录播补档 UP 主致谢</div>
-        <div class="thanks-chips">
-          <a class="thanks-chip" href="https://space.bilibili.com/1497560529" target="_blank" rel="noopener noreferrer">@丸子弹幕版录播机</a>
-          <a class="thanks-chip" href="https://space.bilibili.com/3691006457285517" target="_blank" rel="noopener noreferrer">@小海獭kiku</a>
-          <a class="thanks-chip" href="https://space.bilibili.com/3546873990219945" target="_blank" rel="noopener noreferrer">@愉光Omega</a>
-          <a class="thanks-chip" href="https://space.bilibili.com/136868285" target="_blank" rel="noopener noreferrer">@四禧录播机</a>
-          <a class="thanks-chip" href="https://space.bilibili.com/306301055" target="_blank" rel="noopener noreferrer">@单推不是唯唯</a>
-          <a class="thanks-chip" href="https://space.bilibili.com/35988650" target="_blank" rel="noopener noreferrer">@蜘蛛侠_Official</a>
-          <a class="thanks-chip" href="https://space.bilibili.com/526364731" target="_blank" rel="noopener noreferrer">@鎏绶</a>
-          <a class="thanks-chip" href="https://space.bilibili.com/1113769832" target="_blank" rel="noopener noreferrer">@秩序丶安</a>
-          <span class="thanks-chip thanks-chip-muted" title="2022-01-16 出道首播至 2023-06 早期录播">早期民间录播 UP（UID 1563329562，已注销）</span>
-        </div>
-      </div>
-      <p class="modal-note">
-        本站点面向四禧丸子（沐霂、又一、恬豆、梨安）二创剪辑师与粉丝，提供直播回放台词与热梗的快速检索。
-        核心检索架构、数据管道与前后端代码基于开源项目 <strong>zhijiang-database</strong>（MIT License，原作者 B 站 <strong>@没品人类之一</strong>）改造搭建。
-      </p>
-      <p class="modal-note" style="margin-top:10px;">
-        所有字幕基于 B 站公开直播回放音轨经本地 Qwen3-ASR 语音识别与声纹分离处理生成，点击链接直达 B 站原视频，版权归原主播及对应版权方所有。
-        如发现错词、标签误差或功能建议，欢迎在 GitHub Issues 反馈。
-      </p>
-    </div>
+    <div id="chips" class="tags" aria-live="polite"></div>
+   </form>
   </div>
+  <div class="imprint"><span class="caption">SIXIWANZI ARCHIVE</span><a class="cue" href="#members" aria-label="向下浏览主播">SCROLL</a></div>
+ </section>
 
-  <script src="./config.js?v=20261128a"></script>
-  <script src="./app.js?v=20261211a"></script>
+ <section id="members" aria-labelledby="memberTitle">
+  <header class="heading"><h2 id="memberTitle">主播</h2><p class="aside">选择主播，检索她的直播语料</p></header>
+  <div id="roster"></div>
+ </section>
+
+ <section id="recent" aria-labelledby="recentTitle">
+  <header class="heading">
+   <h2 id="recentTitle">最近直播</h2>
+   <div id="recentFilter" role="group" aria-label="按主播筛选最近直播"><button data-host="" aria-pressed="true">全部</button></div>
+  </header>
+  <div class="grid" id="list"><div class="recent-loading">正在载入最近直播…</div></div>
+ </section>
+</main>
+
+<section id="results" hidden aria-label="检索结果">
+ <header id="dock">
+  <div class="sheet">
+   <a id="returnHome" href="#home"><img src="images/logo.webp" alt="四禧丸子"><span>← 首页</span></a>
+   <div id="searchSlot"></div>
+   <div id="modeSlot"></div>
+  </div>
+ </header>
+ <main class="sheet" id="report">
+  <div id="stat" role="status"></div>
+  <div id="selectedFilters">
+   <button id="exportCsv" type="button" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+    <span aria-live="polite">全列表导出 (CSV)</span>
+   </button>
+  </div>
+  <div id="record"></div>
+  <div id="controls"></div>
+  <div id="stream"></div>
+  <nav id="pager" aria-label="分页"></nav>
+ </main>
+</section>
+
+<footer class="foot">
+ <div class="tools">
+  <button data-about>关于与致谢</button>
+  <a id="footerGithubLink" href="https://github.com/M1NGrr/SiXiWanZi-Database-Test" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+  <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">京ICP备2026088416号-1</a>
+ </div>
+ <a href="#home">回到顶部 ↑</a>
+</footer>
+
+<dialog id="contextModal" aria-labelledby="contextTitle">
+ <header class="context-head">
+  <div id="contextHost"></div>
+  <h3 id="contextTitle"></h3>
+  <span id="contextPart"></span>
+  <button data-close autofocus aria-label="关闭上下文">×</button>
+ </header>
+ <div class="context-body">
+  <section class="transcript" aria-label="本分 P 字幕">
+   <div class="context-tools">
+    <button id="allLines" aria-pressed="true">全部</button>
+    <button id="matchedLines" aria-pressed="false">仅匹配 <b></b></button>
+    <div class="seek-tools">
+     <button id="prevHit" title="上一条命中" aria-label="上一条命中">↑</button>
+     <button id="nextHit" title="下一条命中" aria-label="下一条命中">↓</button>
+     <button id="locateLine">定位当前句</button>
+    </div>
+   </div>
+   <div id="cueList" tabindex="0" aria-label="点击台词跳转播放"></div>
+  </section>
+  <section class="playback" aria-label="B 站原片播放">
+   <div class="playback-label"><span>ON AIR ARCHIVE</span><time id="contextDate"></time></div>
+   <div id="playerBox"></div>
+   <div class="sync-bar">
+    <div class="sync-buttons">
+     <button id="follow" role="switch" aria-checked="true">跟随滚动</button>
+     <output id="syncTime" aria-live="off"></output>
+    </div>
+    <div class="clip-links"><a id="watchCurrent" target="_blank" rel="noopener noreferrer">跳转B站 ↗</a></div>
+   </div>
+   <p class="sync-help">字幕按时间估算，点击台词可重新定位。</p>
+   <div id="playStatus" role="status"></div>
+   <div class="reading"><div id="nowMeta"></div><p id="nowText"></p></div>
+  </section>
+ </div>
+</dialog>
+
+<dialog id="filters" aria-labelledby="filterTitle">
+ <div class="cap"><h3 id="filterTitle">筛选字幕</h3><button data-close aria-label="关闭">×</button></div>
+ <form id="options">
+  <div id="speakerLabel">成员 / 团播 · 可多选</div>
+  <div id="speakers" class="choices" role="group" aria-labelledby="speakerLabel"></div>
+  <div id="picker">
+   <div class="picker-label"><label for="session">直播场次</label><button type="button" id="foldList" aria-controls="sessionList">收起联想 ↑</button></div>
+   <div class="session-field">
+    <input id="session" role="combobox" aria-autocomplete="list" aria-controls="sessionList" aria-expanded="false" autocomplete="off" spellcheck="false" placeholder="输入直播标题、日期或主播名，如：回魂夜 / 团播 / 2026-12">
+    <button type="button" id="clearSession" class="clear-q" aria-label="清空直播场次" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M21 3 3 21"/></svg></button>
+   </div>
+   <div id="suggestions" hidden>
+    <div id="recentLabel">近期直播</div>
+    <div id="sessionList" role="listbox" aria-label="直播场次候选"></div>
+    <div id="sessionCount" role="status"></div>
+   </div>
+  </div>
+  <div class="dates"><label>开播日期从<input type="date" id="from"></label><label>至<input type="date" id="to"></label></div>
+  <label class="expansion">
+   <span><span id="expandLabel">同音 / 别称扩展</span><small id="expandHelp">默认开启，同时匹配四禧丸子 / 四喜丸子、沐霂 / 木木、中文数词与阿拉伯数字等常见扩展。</small></span>
+   <input id="fuzzy" type="checkbox" role="switch" aria-labelledby="expandLabel" aria-describedby="expandHelp" checked>
+  </label>
+  <div class="actions"><button type="button" id="clear">清空筛选</button><button class="confirm" type="submit">应用筛选</button></div>
+ </form>
+</dialog>
+
+<dialog id="guide" aria-labelledby="guideTitle">
+ <div class="cap"><h3 id="guideTitle">使用说明</h3><button data-close aria-label="关闭">×</button></div>
+ <ol>
+  <li><h4>搜台词与热梗</h4><p>输入关键词后回车，空格分隔的多个词需在同一条字幕中出现。结果默认按直播场次聚合，可一键切换到「逐条」浏览。</p></li>
+  <li><h4>多维筛选与同音扩展</h4><p>点「筛选」按成员、团播、直播场次或日期范围查找。输入场次标题或日期可实时联想。默认开启同音词与别称扩展，触发后可在结果页点「仅搜原词」。</p></li>
+  <li><h4>视频对照与空降 B 站</h4><p>点台词后的「在上下文中查看」，左侧可滚动阅读本分 P 的完整字幕，右侧同步播放 B 站视频，当前台词随播放高亮。点时间戳或弹窗内的「跳转B站」，直达对应分 P 和时间点。选「仅主播原声」可过滤外部音轨。</p></li>
+  <li><h4>全场阅读与一键导出</h4><p>点直播标题或「全场时间轴」，按分 P 顺序阅读整场字幕，随时可点「返回」回到原检索位置。点「全列表导出」可下载当前筛选的全部字幕，CSV 表格含场次、直播时间、时间戳与 B 站链接。</p></li>
+ </ol>
+ <aside class="accuracy" aria-labelledby="accuracyTitle">
+  <h4 id="accuracyTitle">关于数据准确度的声明</h4>
+  <p>本库全部字幕与声纹发言人标签均由本地 AI 自动转录与识别生成，尚未经过全面严格的人工校对。目前整体错漏仍相对较多（尤其是多人插话、背景音较杂或早期录播片段），后续会由维护者慢慢手动修正。使用与二创剪辑时请结合 B 站原片核对，如遇到高频错词，欢迎前往 <a id="guideIssuesLink" href="https://github.com/M1NGrr/SiXiWanZi-Database-Test/issues" target="_blank" rel="noopener noreferrer">GitHub</a>、在 <button type="button" id="feedbackVideo">B站视频评论区</button> 留言，或直接私信 <a id="guideAuthorLink" href="https://space.bilibili.com/5304668" target="_blank" rel="noopener noreferrer">番茄鸡蛋煮布丁</a> 反馈。</p>
+ </aside>
+ <p id="feedbackStatus" role="status" hidden>B 站介绍视频尚未发布，链接将在视频上线后补齐，目前可先私信或前往 GitHub 反馈。</p>
+ <section class="db-download" aria-labelledby="dbTitle">
+  <h4 id="dbTitle">不想搜索？那直接全库下载吧。</h4>
+  <p>下载完整 SQLite 语料库文件（含全部已收录场次、字幕文本与声纹标注，便于本地检索或二次分析）。</p>
+  <button type="button" id="downloadDb" aria-describedby="dbNotice">↓ 全库下载</button>
+  <p id="dbNotice" role="status"></p>
+ </section>
+</dialog>
+
+<dialog id="about" aria-labelledby="aboutTitle">
+ <div class="cap"><h3 id="aboutTitle">关于与致谢</h3><button data-close aria-label="关闭">×</button></div>
+ <p id="sample">正在载入语料库统计信息…</p>
+ <p>主播页统计主库中各主播可见回放的全部可见字幕，含其他发言人及未识别片段。点击主播按归属筛选该主播回放，点直播场次可查当场完整字幕。</p>
+ <p>禧运楼、组合标志和头像素材见<a href="https://zh.moegirl.org.cn/四禧丸子" target="_blank" rel="noopener noreferrer">萌娘百科四禧丸子条目与成员页面</a>，人物立绘源自<a href="https://www.bilibili.com/opus/691873163827478551" target="_blank" rel="noopener noreferrer">官方常服立绘</a>，仅作非商用同好检索站展示。</p>
+ <section class="technology thanks-block">
+  <h4>技术实现</h4>
+  <ul>
+   <li><b>语音转录与对齐</b>本地用 <span>Qwen3-ASR-1.7B</span> 转录直播音频，用 <span>Qwen3-ForcedAligner-0.6B</span> 校准词级时间戳，再用自建词表纠正专有名词。</li>
+   <li><b>声纹识别</b>用多原型 CAM++ 模型比对四位成员的声纹并打分，区分「主播原声 / 混音 / 主播无关音轨」。</li>
+   <li><b>检索与站点架构</b>用 SQLite + FTS5 建立全文索引，FastAPI 提供只读接口，前端采用轻量纯静态页面。</li>
+  </ul>
+ </section>
+ <div class="info-list">
+  <div class="info-row">
+   <span>本站维护者</span>
+   <a id="modalAuthorLink" href="https://space.bilibili.com/5304668" target="_blank" rel="noopener noreferrer">B站 @番茄鸡蛋煮布丁</a>
+  </div>
+  <div class="info-row">
+   <span>本站 GitHub 仓库</span>
+   <a id="modalGithubLink" href="https://github.com/M1NGrr/SiXiWanZi-Database-Test" target="_blank" rel="noopener noreferrer">https://github.com/M1NGrr/SiXiWanZi-Database-Test</a>
+  </div>
+  <div class="info-row">
+   <span>上游开源项目（MIT）</span>
+   <a id="modalUpstreamRepoLink" href="https://github.com/RicojrH/zhijiang-database" target="_blank" rel="noopener noreferrer">RicojrH/zhijiang-database</a>
+  </div>
+  <div class="info-row">
+   <span>上游原作者</span>
+   <a id="modalUpstreamAuthorLink" href="https://space.bilibili.com/396896138" target="_blank" rel="noopener noreferrer">B站 @没品人类之一</a>
+  </div>
+  <div class="info-row">
+   <span>场次核对参考（CC BY-NC-SA 4.0）</span>
+   <a href="https://github.com/QianQiuZy/VR_douchong" target="_blank" rel="noopener noreferrer">QianQiuZy/VR_douchong</a>
+  </div>
+ </div>
+ <div class="thanks-block">
+  <div class="thanks-title">民间录播补档 UP 主致谢</div>
+  <div class="thanks-chips">
+   <a class="thanks-chip" href="https://space.bilibili.com/1497560529" target="_blank" rel="noopener noreferrer">@丸子弹幕版录播机</a>
+   <a class="thanks-chip" href="https://space.bilibili.com/3691006457285517" target="_blank" rel="noopener noreferrer">@小海獭kiku</a>
+   <a class="thanks-chip" href="https://space.bilibili.com/3546873990219945" target="_blank" rel="noopener noreferrer">@愉光Omega</a>
+   <a class="thanks-chip" href="https://space.bilibili.com/136868285" target="_blank" rel="noopener noreferrer">@四禧录播机</a>
+   <a class="thanks-chip" href="https://space.bilibili.com/306301055" target="_blank" rel="noopener noreferrer">@单推不是唯唯</a>
+   <a class="thanks-chip" href="https://space.bilibili.com/35988650" target="_blank" rel="noopener noreferrer">@蜘蛛侠_Official</a>
+   <a class="thanks-chip" href="https://space.bilibili.com/526364731" target="_blank" rel="noopener noreferrer">@鎏绶</a>
+   <a class="thanks-chip" href="https://space.bilibili.com/1113769832" target="_blank" rel="noopener noreferrer">@秩序丶安</a>
+   <span class="thanks-chip thanks-chip-muted" title="2022-01-16 出道首播至 2023-06 早期录播">早期民间录播 UP（UID 1563329562，已注销）</span>
+  </div>
+ </div>
+ <details><summary>MIT License</summary><div>MIT License
+
+Copyright (c) 2026 没品人类之一 (https://space.bilibili.com/396896138)
+Copyright (c) 2026 M1NG (https://github.com/M1NGrr/SiXiWanZi-Database-Test)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.</div></details>
+</dialog>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
 </body>
 </html>

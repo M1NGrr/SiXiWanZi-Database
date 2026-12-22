@@ -19,9 +19,9 @@ git branch -M main
 git push -u origin main
 ```
 
-3. 推完后，把你的仓库地址填进以下任意一处，前端「关于与作者」页就会自动显示可点击的 GitHub 链接：
-   - 前端：[frontend/config.js](frontend/config.js) 中的 `GITHUB_REPO_URL`
-   - 或云端环境变量：`ZJ_GITHUB_URL=https://github.com/M1NGrr/SiXiWanZi-Database-Test`
+3. 推完后，按需填写站点配置，前端「使用说明」与「关于与致谢」会自动生效：
+   - 前端：[frontend/config.js](frontend/config.js) 中的 `GITHUB_REPO_URL`、`AUTHOR_NAME`、`AUTHOR_HOME_URL`，以及可选的 `FULL_DB_DOWNLOAD_URL`（全库下载直链）、`FEEDBACK_VIDEO_URL`（B 站介绍视频评论区链接）
+   - 或云端环境变量：`ZJ_GITHUB_URL`、`ZJ_AUTHOR_NAME`、`ZJ_AUTHOR_BILI_URL`、`ZJ_FULL_DB_DOWNLOAD_URL`、`ZJ_FEEDBACK_VIDEO_URL`
 
 ---
 
@@ -41,7 +41,7 @@ git push -u origin main
 
 ### 方案 A（最省心 · 单台云主机一体部署，推荐入门）
 
-一台 2C4G Linux（Ubuntu 22.04/24.04）主机，用 **Caddy**（自动申请免费 HTTPS 证书）反代 **FastAPI 只读后端**（`/` 自动托管 `frontend/` 公开前端，`/api/v1/*` 提供只读 API，**不暴露任何 `/api/v1/admin/*` 与 `/debug`**）：
+一台 2C4G Linux（Ubuntu 22.04/24.04）主机，用 **Caddy**（自动申请免费 HTTPS 证书）反代 **FastAPI 只读后端**（`/` 自动托管 `frontend/` 公开前端与 `/images` 静态素材，`/api/v1/*` 提供只读 API，**不暴露任何 `/api/v1/admin/*` 与 `/debug`**）：
 
 #### 1. 上传代码与数据库到服务器
 
