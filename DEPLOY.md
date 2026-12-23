@@ -10,11 +10,11 @@
 
 > `sixiwanzi_subtitles.db` 体积超过 GitHub 单文件 100 MB 硬限制，**不放进 Git 仓库**（`.gitignore` 已自动排除 `.env`、`data/*.db*`、`data/cache/`、`data/tmp_asr/`、`data/models/`、`.venv/`）。GitHub 只开源代码、建库 Schema、纠错词表与前后端。
 
-1. 在浏览器打开 https://github.com/new ，新建一个公开仓库（例如命名为 `SiXiWanZi-Database-Test`），**不要**勾选初始化 README / LICENSE（本地已准备好）。
+1. 在浏览器打开 https://github.com/new ，新建一个公开仓库（例如命名为 `SiXiWanZi-Database`），**不要**勾选初始化 README / LICENSE（本地已准备好）。
 2. 在项目根目录运行：
 
 ```powershell
-git remote add origin https://github.com/M1NGrr/SiXiWanZi-Database-Test.git
+git remote add origin https://github.com/M1NGrr/SiXiWanZi-Database.git
 git branch -M main
 git push -u origin main
 ```
@@ -47,7 +47,7 @@ git push -u origin main
 
 ```bash
 # 服务器上拉取你刚推送的 GitHub 仓库
-git clone https://github.com/M1NGrr/SiXiWanZi-Database-Test.git /opt/sixiwanzi
+git clone https://github.com/M1NGrr/SiXiWanZi-Database.git /opt/sixiwanzi
 cd /opt/sixiwanzi
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
@@ -85,7 +85,7 @@ Environment="ZJ_ENABLE_ADMIN=0"
 Environment="ZJ_SERVE_FRONTEND=1"
 Environment="ZJ_DB_PATH=/opt/sixiwanzi/data/sixiwanzi_subtitles.db"
 Environment="ZJ_CORS_ORIGINS=https://你的域名.com"
-Environment="ZJ_GITHUB_URL=https://github.com/M1NGrr/SiXiWanZi-Database-Test"
+Environment="ZJ_GITHUB_URL=https://github.com/M1NGrr/SiXiWanZi-Database"
 ExecStart=/opt/sixiwanzi/.venv/bin/uvicorn backend.app:public_app --host 127.0.0.1 --port 8000 --workers 2
 Restart=always
 RestartSec=3

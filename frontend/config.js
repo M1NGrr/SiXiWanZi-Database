@@ -9,7 +9,7 @@ window.SIXIWANZI_CONFIG = {
   API_BASE: "",
   AUTHOR_NAME: "番茄鸡蛋煮布丁",
   AUTHOR_HOME_URL: "https://space.bilibili.com/5304668",
-  GITHUB_REPO_URL: "https://github.com/M1NGrr/SiXiWanZi-Database-Test",
+  GITHUB_REPO_URL: "https://github.com/M1NGrr/SiXiWanZi-Database",
   // 可选：B 站介绍视频评论区链接（留空时点击给出待上线提示；也可通过后端 ZJ_FEEDBACK_VIDEO_URL 配置）
   FEEDBACK_VIDEO_URL: "",
   // 上游开源项目与原作者署名（MIT License，请勿删除或篡改）

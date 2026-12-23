@@ -90,7 +90,7 @@ def build_public_router(db: CorpusDB, cfg: AppConfig, search_svc: SearchService)
                     "ZJ_AUTHOR_BILI_URL", "https://space.bilibili.com/5304668"
                 ),
                 "github_url": os.getenv(
-                    "ZJ_GITHUB_URL", "https://github.com/M1NGrr/SiXiWanZi-Database-Test"
+                    "ZJ_GITHUB_URL", "https://github.com/M1NGrr/SiXiWanZi-Database"
                 ),
                 "feedback_video_url": os.getenv("ZJ_FEEDBACK_VIDEO_URL", ""),
                 "upstream_author_name": "没品人类之一",

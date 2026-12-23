@@ -65,7 +65,7 @@
   function applySiteLinks(site = {}) {
     const authorName = String(CFG.AUTHOR_NAME || site.author_name || '番茄鸡蛋煮布丁').trim();
     const authorUrl = String(CFG.AUTHOR_HOME_URL || site.author_bilibili_url || 'https://space.bilibili.com/5304668').trim();
-    const githubUrl = String(CFG.GITHUB_REPO_URL || site.github_url || 'https://github.com/M1NGrr/SiXiWanZi-Database-Test').trim();
+    const githubUrl = String(CFG.GITHUB_REPO_URL || site.github_url || 'https://github.com/M1NGrr/SiXiWanZi-Database').trim();
     const upRepo = String(CFG.UPSTREAM_REPO_URL || site.upstream_repo_url || 'https://github.com/RicojrH/zhijiang-database').trim();
     const upAuthor = String(CFG.UPSTREAM_AUTHOR_NAME || site.upstream_author_name || '没品人类之一').trim();
     const upAuthorUrl = String(CFG.UPSTREAM_AUTHOR_URL || site.upstream_author_url || 'https://space.bilibili.com/396896138').trim();

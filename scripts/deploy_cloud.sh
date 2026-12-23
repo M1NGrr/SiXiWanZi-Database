@@ -3,11 +3,11 @@
 # 用法（在服务器上以 root 运行）：
 #   bash /opt/sixiwanzi/scripts/deploy_cloud.sh
 # 或首次直接：
-#   curl -fsSL https://raw.githubusercontent.com/M1NGrr/SiXiWanZi-Database-Test/main/scripts/deploy_cloud.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/M1NGrr/SiXiWanZi-Database/main/scripts/deploy_cloud.sh | sudo bash
 
 set -euo pipefail
 
-REPO_URL="${REPO_URL:-https://github.com/M1NGrr/SiXiWanZi-Database-Test.git}"
+REPO_URL="${REPO_URL:-https://github.com/M1NGrr/SiXiWanZi-Database.git}"
 APP_DIR="${APP_DIR:-/opt/sixiwanzi}"
 WORKERS="${WORKERS:-2}"
 
@@ -73,7 +73,7 @@ Environment="ZJ_ENABLE_ADMIN=0"
 Environment="ZJ_SERVE_FRONTEND=1"
 Environment="ZJ_DB_PATH=${APP_DIR}/data/sixiwanzi_subtitles.db"
 Environment="ZJ_CORS_ORIGINS=*"
-Environment="ZJ_GITHUB_URL=https://github.com/M1NGrr/SiXiWanZi-Database-Test"
+Environment="ZJ_GITHUB_URL=https://github.com/M1NGrr/SiXiWanZi-Database"
 ExecStart=${APP_DIR}/.venv/bin/uvicorn backend.app:public_app --host 127.0.0.1 --port 8000 --workers ${WORKERS}
 Restart=always
 RestartSec=3
