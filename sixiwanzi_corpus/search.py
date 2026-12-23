@@ -1016,7 +1016,7 @@ class SearchService:
                 }
 
     def export_csv_chunks(
-        self, req: SearchQuery, *, max_rows: int = 50000
+        self, req: SearchQuery, *, max_rows: int = 2000
     ) -> Tuple[int, bool, Iterator[bytes]]:
         """生成当前检索条件下的 UTF-8 BOM RFC-4180 CSV 流（最多导出 max_rows 条以保护服务内存）."""
         cap = max(1, min(100000, int(max_rows)))

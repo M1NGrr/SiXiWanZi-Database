@@ -3971,17 +3971,23 @@ def test_public_visibility_window_and_member_stats(public_search_db):
 def test_public_csv_truncation_headers(public_search_db):
     with public_search_db.session() as conn:
         conn.execute("""
-            WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 50001)
+            WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 2005)
             INSERT INTO subtitles(bvid, page, up_name, pub_date, start_sec, end_sec, content, content_fts)
             SELECT 'A', 2, '又一', '2025-01-01', 100+i, 101+i, '谢谢', '谢 谢' FROM n
         """)
-        conn.execute("UPDATE videos SET line_count = 50005 WHERE bvid = 'A' AND page = 2")
+        conn.execute("UPDATE videos SET line_count = 2009 WHERE bvid = 'A' AND page = 2")
     client = TestClient(create_app(db_path=public_search_db.db_path, enable_admin=False))
+    # 拒绝无关键词且未锁定单场/单 BV 的宽泛全库导出
+    r_broad = client.get("/api/v1/search/export", params={"up_name": "又一"})
+    assert r_broad.status_code == 400
+    assert "关键词" in r_broad.json()["detail"]
+    # 锁定单场或输入关键词时允许导出，且单次硬上限 2,000 条
     response = client.get("/api/v1/search/export", params={"session_id": "solo", "q": "谢谢"})
-    assert response.headers["X-Export-Total"] == "50005"
-    assert response.headers["X-Export-Count"] == "50000"
+    assert response.status_code == 200
+    assert response.headers["X-Export-Total"] == "2009"
+    assert response.headers["X-Export-Count"] == "2000"
     assert response.headers["X-Export-Truncated"] == "1"
-    assert len(response.content.splitlines()) == 50001
+    assert len(response.content.splitlines()) == 2001
 
 
 def test_public_frontend_search_contract():

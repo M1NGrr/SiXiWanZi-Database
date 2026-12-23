@@ -242,6 +242,11 @@ def build_public_router(db: CorpusDB, cfg: AppConfig, search_svc: SearchService)
         sort: str = Query(default="date_desc", pattern="^(date_desc|date_asc|relevance)$"),
         label: Optional[str] = Query(default=None, max_length=64),
     ) -> StreamingResponse:
+        if not (q and q.strip()) and not (session_id and session_id.strip()) and not (bvid and bvid.strip()):
+            raise HTTPException(
+                status_code=400,
+                detail="为避免全库宽泛导出，请先输入关键词或选定单场直播后再导出 CSV。",
+            )
         up_list = [x.strip() for x in up_name.split(",") if x.strip()] if up_name else None
         req = SearchQuery(
             q=q,
@@ -258,7 +263,7 @@ def build_public_router(db: CorpusDB, cfg: AppConfig, search_svc: SearchService)
             fuzzy=fuzzy,
             sort=sort,
         )
-        max_rows = 50000
+        max_rows = 2000
         total, truncated, gen = search_svc.export_csv_chunks(req, max_rows=max_rows)
         raw_label = (label or q or session_id or (up_name or "") or "全部").strip()
         safe_label = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", raw_label)[:48] or "全部"

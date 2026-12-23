@@ -31,7 +31,7 @@ uvicorn backend.app:public_app --host 0.0.0.0 --port 8000
 | `GET` | `/api/v1/sessions/{session_id}` | 获取单场直播元信息与可读分段列表（`P1/P2` 或 `17点场/19点场`） |
 | `GET` | `/api/v1/search/grouped` | 默认「按场次聚合」检索（每场返回跨时段代表性命中样例，抽样按 `(bvid, page)` 索引直查） |
 | `GET` | `/api/v1/search` | 逐条检索、展开场次命中与全场时间轴，支持 `session_id` 与 `bvid`、`part_page` 组合限定分段 |
-| `GET` | `/api/v1/search/export` | 按相同筛选条件流式导出 UTF-8 BOM CSV，最多 50,000 条。响应头 `X-Export-Total`、`X-Export-Count`、`X-Export-Truncated` 分别表示总命中、导出条数与是否截断 |
+| `GET` | `/api/v1/search/export` | 按相同筛选条件流式导出 UTF-8 BOM CSV（须含关键词或单场/单 BV，否则 400；单次最多 2,000 条，云端 Nginx 开启 `text/csv` Gzip 并按 IP 限流 `10r/m`）。响应头 `X-Export-Total`、`X-Export-Count`、`X-Export-Truncated` 分别表示总命中、导出条数与是否截断 |
 | `GET` | `/api/v1/videos/{bvid}/subtitles` | 读取分 P 的可见字幕；支持可选 `q`、`fuzzy`、`speaker_source` / `host_only` 参数，在同一事务内返回与检索接口完全同口径的 `matched_ids`。隐藏或不存在的分 P 返回 404 |
 
 > 说明：`/api/v1/admin/*` 与 `/debug` / `/admin` 仅在本地运维模式开启，云端 `public_app` 下完全不存在，保证公网只读安全。

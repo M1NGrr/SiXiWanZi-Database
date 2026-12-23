@@ -1319,7 +1319,8 @@
   function resetExport(count = lastCount) {
     clearTimeout(feedbackTimer);
     exportButton.disabled = false;
-    exportButton.hidden = !count;
+    const canExport = Boolean(count) && (Boolean(query.value.trim()) || Boolean(session));
+    exportButton.hidden = !canExport;
     exportLabel.textContent = exportTitle;
   }
 
@@ -1349,7 +1350,11 @@
       params.set('label', label.slice(0, 48));
 
       const res = await fetch(apiUrl('/api/v1/search/export?' + params.toString()), { signal });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
+      if (!res.ok) {
+        const err = new Error('HTTP ' + res.status);
+        err.status = res.status;
+        throw err;
+      }
       const total = Number(res.headers.get('X-Export-Total') || lastCount);
       const exported = Number(res.headers.get('X-Export-Count') || total);
       const truncated = res.headers.get('X-Export-Truncated') === '1';
@@ -1367,12 +1372,17 @@
         ? `已导出前 ${fmt(exported)} 条（共 ${fmt(total)} 条）`
         : `已导出 ${fmt(exported)} 条`;
       feedbackTimer = setTimeout(() => resetExport(lastCount), 3000);
-    } catch {
+    } catch (err) {
       if (signal.aborted) return;
       exportButton.disabled = false;
-      exportLabel.textContent = '导出失败，请重试';
+      exportLabel.textContent =
+        err?.status === 429
+          ? '导出过于频繁，请稍后再试'
+          : err?.status === 400
+            ? '请先输入关键词或选定单场'
+            : '导出失败，请重试';
       clearTimeout(feedbackTimer);
-      feedbackTimer = setTimeout(() => resetExport(lastCount), 2400);
+      feedbackTimer = setTimeout(() => resetExport(lastCount), 2600);
     }
   };
 

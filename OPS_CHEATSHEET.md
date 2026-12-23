@@ -33,7 +33,7 @@
 | **错词挖掘/巡检** | `scripts/mine_correction_rules.py` | 全库 SQLite 只读同音错词挖掘 + 人工校对历史（`subtitle_edits`）AI 错词巡检打包（`--ai-audit`） | `.venv` | 否（纯只读） | 否 |
 | **场次映射** | `sixiwanzi_corpus/sessions.py`（`run.py rebuild-sessions` / `assign-session`） | 全局直播场次映射索引（`live_sessions` + `session_video_segments` + 扁平只读视图 `v_session_manifest`），支持跨 BV 同场归档、单 BV 拆多场、增量自动归类、人工加锁与差量热同步上云 | `.venv` | 是（`--dry-run` 只读） | 否 |
 | **统一 CLI** | `sixiwanzi_corpus/cli.py`（`run.py`） | 全功能 CLI 入口（登录、元信息抓取、声纹、场次映射、纠错、索引优化、检索、可见性、本地 Web/校对台） | `.venv` | 视子命令 | 仅声纹/补录 |
-| **公开前端与只读 API** | `frontend/`（含 `images/*.webp`）+ `backend/routers/public.py` + `sixiwanzi_corpus/search.py` + `sixiwanzi_corpus/search_index.py` | 三层日系画报风公开检索站（浅色/深色双模式、按场次聚合 `/search/grouped`、全量场次目录 `/sessions/catalog`、单场分段 `/sessions/{id}`、场次元数据与进程级两层只读内存索引 + 分 P rowid 范围检索、流式导出 `/search/export` CSV、上下文同口径 `matched_ids` 与视频对照弹窗） | `.venv` / 静态托管 | 否（严格只读） | 否 |
+| **公开前端与只读 API** | `frontend/`（含 `images/*.webp`）+ `backend/routers/public.py` + `sixiwanzi_corpus/search.py` + `sixiwanzi_corpus/search_index.py` | 三层日系画报风公开检索站（浅色/深色双模式、按场次聚合 `/search/grouped`、全量场次目录 `/sessions/catalog`、单场分段 `/sessions/{id}`、场次元数据与进程级两层只读内存索引 + 分 P rowid 范围检索、流式导出 `/search/export` CSV 限 2,000 条/禁空搜宽泛导出/云端 Nginx Gzip + `10r/m` 限流、上下文同口径 `matched_ids` 与视频对照弹窗） | `.venv` / 静态托管 | 否（严格只读） | 否 |
 | **云端同步** | `scripts/sync_to_cloud.ps1` / `scripts/deploy_code_only.ps1` | 本地主库纯差量热同步上云（已接入 `auto_sync.ps1` 阶段 4，支持 `-ChunkParts 200` / `-NonInteractive`；`-SyncOnly` 保留兼容开关）/ 仅发布代码与公告 | `.venv` / SSH | 本地只读 + 云端热写 | 否 |
 | **云端开关** | 云主机 `/usr/local/bin/sixiwanzi-site` | 一键切换云端 Nginx 公网 HTTPS 开放（`open`）、防爬闭站（`close`，80 断连 `444` / 443 拒绝 TLS 握手，不影响 SSH 同步）与状态查询（`status`） | 云端 SSH | 否 | 否 |
 

@@ -86,7 +86,11 @@ systemctl daemon-reload
 systemctl enable sixiwanzi-api
 systemctl restart sixiwanzi-api
 
-echo "==> [7/7] 配置 Nginx 80 端口反向代理（开启 gzip 压缩提速）"
+echo "==> [7/7] 配置 Nginx 80 端口反向代理（开启 gzip 压缩与导出接口限流）"
+cat > /etc/nginx/conf.d/sixiwanzi-limits.conf <<'EOF'
+limit_req_zone $binary_remote_addr zone=export_limit:10m rate=10r/m;
+EOF
+
 cat > /etc/nginx/sites-available/sixiwanzi <<'EOF'
 server {
     listen 80 default_server;
@@ -94,9 +98,23 @@ server {
     server_name _;
 
     gzip on;
+    gzip_vary on;
+    gzip_proxied any;
     gzip_min_length 512;
     gzip_comp_level 5;
-    gzip_types text/plain text/css application/json application/javascript text/xml application/xml;
+    gzip_types text/plain text/css text/csv application/json application/javascript text/xml application/xml;
+
+    location = /api/v1/search/export {
+        limit_req zone=export_limit burst=3 nodelay;
+        limit_req_status 429;
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 30s;
+    }
 
     location / {
         proxy_pass http://127.0.0.1:8000;
