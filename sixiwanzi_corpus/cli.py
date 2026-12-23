@@ -21,7 +21,7 @@ from .incremental_staging import (
     parse_trim_ranges_str,
     resolve_cache_overlap_hold,
 )
-from .ingest import ingest_bvids, ingest_from_up, ingest_local_file, seed_demo_data
+from .ingest import ingest_bvids, ingest_from_up, ingest_local_file
 from .multi_source import list_multi_source_events
 from .manual_backfill import (
     backfill_manual_video,
@@ -118,17 +118,6 @@ def cmd_list_collections(args: argparse.Namespace) -> int:
             for c in cols:
                 mark = "  <-- [已配置直播回放]" if c.collection_id == m.replay_series_id else ""
                 print(f"  [{c.kind}] {c.collection_id} | {c.name} (total={c.total}){mark}")
-    return 0
-
-
-def cmd_seed_demo(args: argparse.Namespace) -> int:
-    cfg = load_config(db_path=args.db)
-    db = CorpusDB(cfg.db_path)
-    res = seed_demo_data(db)
-    print(
-        f"[OK] 已写入演示语料: {res['videos']} 场视频，"
-        f"新增字幕 {res['lines_inserted']} 条，忽略重复 {res['lines_duplicate']} 条"
-    )
     return 0
 
 
@@ -634,9 +623,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_cols = sub.add_parser("list-collections", help="查看 4 位成员 B 站空间里的合集/视频列表")
     p_cols.add_argument("up", nargs="?", default="all", help="UP 简称或 all")
     p_cols.set_defaults(func=cmd_list_collections)
-
-    p_demo = sub.add_parser("seed-demo", help="写入演示字幕数据（仅用于离线功能测试）")
-    p_demo.set_defaults(func=cmd_seed_demo)
 
     p_bvid = sub.add_parser("ingest-bvid", help="抓取指定 BV 号的分 P 元信息并登记为待 Qwen3 转录")
     p_bvid.add_argument("bvids", nargs="+", help="一个或多个 BV 号")

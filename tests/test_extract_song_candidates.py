@@ -500,13 +500,14 @@ def test_song_interval_voiceprint_scoring_and_roundtrip(tmp_path: Path) -> None:
             return out
 
     fake_pack = {
-        "whole_fbanks": [np.zeros((150, 80), dtype=np.float32) for _ in sub_rows],
-        "whole_meta": [(int(r["id"]), float(r["start_sec"]), float(r["end_sec"])) for r in sub_rows],
-        "skip_meta": [],
-        "win_fbanks": [],
-        "win_owners": [],
-        "song_win_fbanks": [np.zeros((150, 80), dtype=np.float32) for _ in range(6)],
-        "song_win_owners": [0] * 6,
+        "chunks": [np.zeros((150, 80), dtype=np.float32) for _ in sub_rows],
+        "index": list(range(len(sub_rows))),
+        "windows": [],
+        "wi": [],
+        "rms": [],
+        "p90": [0.0] * len(sub_rows),
+        "songs": [np.zeros((150, 80), dtype=np.float32) for _ in range(6)],
+        "si": [0] * 6,
     }
     res = _score_prefetched_part(
         db,
@@ -521,6 +522,7 @@ def test_song_interval_voiceprint_scoring_and_roundtrip(tmp_path: Path) -> None:
         thrs={"host_thr": 0.45, "peak_thr": 0.55, "smooth_floor": 0.35, "strong_neighbor": 0.55, "neighbor_gap": 4.0},
         precomputed_pack=fake_pack,
         raw_extra_meta=init_meta,
+        write_cache=False,
     )
     assert res["song_intervals_scored"] == 1
 

@@ -13,7 +13,6 @@ param(
     [int]$BatchSize = 36,
     [double]$MaxBatchSec = 320,
     [int]$MaxAlignTokens = 3400,
-    [int]$Shards = 1,
     [int]$Prefetch = 4,
     [int]$Limit = 0,
     [string]$Up = "",
@@ -40,44 +39,17 @@ function Write-Log([string]$Msg) {
 $QwenPy = Join-Path $Root ".venv-qwen-asr\Scripts\python.exe"
 $MainPy = Join-Path $Root ".venv\Scripts\python.exe"
 
-function Invoke-QwenSharded([string]$RunMode) {
+function Invoke-QwenBackfill([string]$RunMode) {
     $extra = @()
     if ($Limit -gt 0) { $extra += @("--limit", "$Limit") }
     if ($Up) { $extra += @("--up", $Up) }
     if ($Year) { $extra += @("--year", $Year) }
 
-    if ($Shards -le 1) {
-        & $QwenPy scripts\qwen3_backfill.py --mode $RunMode --batch-size $BatchSize --max-batch-sec $MaxBatchSec --max-align-tokens $MaxAlignTokens --prefetch $Prefetch --log-file $MainLog @extra
-        return
-    }
-    Write-Log "启动 $Shards 路 GPU 并行分片 (mode=$RunMode, batch=$BatchSize, max_batch_sec=$MaxBatchSec, align_tok=$MaxAlignTokens, prefetch=$Prefetch)..."
-    $procs = @()
-    for ($s = 0; $s -lt $Shards; $s++) {
-        $sLog = Join-Path $LogDir ("qwen3_${RunMode}_shard${s}.log")
-        $argList = @(
-            "scripts\qwen3_backfill.py",
-            "--mode", $RunMode,
-            "--batch-size", "$BatchSize",
-            "--max-batch-sec", "$MaxBatchSec",
-            "--max-align-tokens", "$MaxAlignTokens",
-            "--prefetch", "$Prefetch",
-            "--shard-index", "$s",
-            "--shard-total", "$Shards",
-            "--log-file", $sLog
-        ) + $extra
-        $p = Start-Process -FilePath $QwenPy -ArgumentList $argList -WorkingDirectory $Root -NoNewWindow -PassThru
-        $procs += $p
-        Write-Log "  分片 S${s}/${Shards} 已启动 (PID=$($p.Id), log=$sLog)"
-        if ($s -lt ($Shards - 1)) { Start-Sleep -Seconds 5 }
-    }
-    foreach ($p in $procs) {
-        $p.WaitForExit()
-        Write-Log "  分片进程 PID=$($p.Id) 已退出 (ExitCode=$($p.ExitCode))"
-    }
+    & $QwenPy scripts\qwen3_backfill.py --mode $RunMode --batch-size $BatchSize --max-batch-sec $MaxBatchSec --max-align-tokens $MaxAlignTokens --prefetch $Prefetch --log-file $MainLog @extra
 }
 
 Write-Log "=== 阶段 1: Qwen3-ASR-1.7B 本地 GPU 转录 (mode=$Mode，支持 PAUSE_QWEN3 优雅暂停) ==="
-Invoke-QwenSharded $Mode
+Invoke-QwenBackfill $Mode
 
 if (Test-Path $PauseFile) {
     Write-Log "检测到 PAUSE_QWEN3，已优雅暂停，跳过后续声纹与索引优化。"

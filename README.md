@@ -48,7 +48,7 @@ B 站直播回放元数据 ─▶ 隔离缓存库 (incremental_cache.db)
 ├── backend/            # FastAPI 后端：严格分离公网只读接口 (public.py) 与本地管理接口 (admin.py)
 ├── frontend/           # 零构建纯静态公开前端与 WebP 素材（支持 FastAPI / Nginx / Cloudflare Pages 托管）
 ├── config/             # 成员数据源、分级纠错词表、四成员声纹模板与站点公告配置
-├── scripts/            # Qwen3-ASR 转录引擎、定时自动同步、错词挖掘、声纹校准与部署脚本
+├── scripts/            # Qwen3-ASR 转录与歌曲清洗、定时自动同步、错词与歌单挖掘、差量上云部署脚本
 ├── tests/              # 端到端自动化测试套件
 └── run.py              # 统一 CLI 入口
 ```

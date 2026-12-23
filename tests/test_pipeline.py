@@ -13,8 +13,8 @@ from backend.app import create_app
 from sixiwanzi_corpus.bilibili_client import VideoInfo, VideoPageInfo
 from sixiwanzi_corpus.cleaner import clean_bcc_payload, clean_srt_text
 from sixiwanzi_corpus.config import load_config
-from sixiwanzi_corpus.db import CorpusDB
-from sixiwanzi_corpus.ingest import ingest_bvids, ingest_local_file, seed_demo_data
+from sixiwanzi_corpus.db import CorpusDB, SubtitleRow, VideoRecord
+from sixiwanzi_corpus.ingest import ingest_bvids, ingest_local_file
 from sixiwanzi_corpus.normalizer import (
     apply_domain_corrections,
     build_fuzzy_fts_query,
@@ -22,6 +22,140 @@ from sixiwanzi_corpus.normalizer import (
 )
 from sixiwanzi_corpus.search import SearchQuery, SearchService
 from sixiwanzi_corpus.wbi import extract_wbi_keys, sign_wbi_params
+
+
+def seed_demo_data(db: CorpusDB) -> Dict[str, Any]:
+    """测试专用：写入覆盖 4 位成员、单播/双播/团播/生日会的演示语料."""
+    db.init_db()
+    samples: List[Dict[str, Any]] = [
+        {
+            "video": VideoRecord(
+                bvid="BV1DEMO000001",
+                page=1,
+                cid=100001,
+                up_uid=1878154667,
+                up_name="沐霂",
+                raw_up_name="沐霂是MUMU呀",
+                title="【直播回放】晚上好小沐标们！今天杂谈唱歌聊天 2025年05月12日",
+                part_title="P1 杂谈与点歌",
+                pub_date="2025-05-12",
+                duration_sec=7200,
+                subtitle_lan="asr-qwen3-1.7b",
+                subtitle_status="ok",
+                extra_meta={"demo": True},
+            ),
+            "lines": [
+                (12.40, 15.80, "哈喽大家好，我是沐霂，欢迎来到今天的晚间杂谈直播！"),
+                (16.10, 19.50, "小沐标们晚上好呀，今天你们晚饭吃什么了？"),
+                (185.00, 189.20, "刚才看到弹幕问我为什么笑这么开心，因为今天聊了一堆黑话！"),
+                (620.50, 625.10, "等一下我调一下麦，这一段真的羞死了别再刷啦！"),
+                (1420.00, 1424.30, "哈哈哈哈大沐博士今天状态拉满，别爆了别爆了。"),
+                (2600.20, 2604.90, "今天一个人直播感觉时间过得好快，再唱最后两首歌就下播啦。"),
+            ],
+        },
+        {
+            "video": VideoRecord(
+                bvid="BV1DEMO000002",
+                page=1,
+                cid=100002,
+                up_uid=1217754423,
+                up_name="又一",
+                raw_up_name="又一充电中",
+                title="【直播回放】周末练歌房日常 2025年06月18日",
+                part_title="P1 练歌与聊天",
+                pub_date="2025-06-18",
+                duration_sec=6800,
+                subtitle_lan="asr-qwen3-1.7b",
+                subtitle_status="ok",
+                extra_meta={"demo": True},
+            ),
+            "lines": [
+                (35.00, 38.40, "大家好，今天我们两个一起在练歌房排练，恬豆你快过来打个招呼！"),
+                (39.10, 41.80, "来啦来啦，陈恬豆上线！又神你今天这段节奏好难啊。"),
+                (640.00, 643.50, "恬豆你刚才那一拍抢早了，来我们对着节拍器再唱一遍。"),
+                (644.00, 647.20, "哈哈哈哈王又一救命，我笑得没气了，咱们先歇两分钟喝口水吧。"),
+                (1320.50, 1324.00, "又一你看弹幕都在说我们俩像相声演员，这段黑话太密了！"),
+                (1980.00, 1984.40, "唐豆人别跑，轮到你了，刚才抽签抽到你来读这段台词！"),
+                (2750.30, 2754.10, "又一你别光笑呀，下一首双人合唱你起个头！"),
+            ],
+        },
+        {
+            "video": VideoRecord(
+                bvid="BV1DEMO000003",
+                page=1,
+                cid=100003,
+                up_uid=1660392980,
+                up_name="恬豆",
+                raw_up_name="恬豆发芽了",
+                title="【四禧丸子团播回放】游戏夜大乱斗！谁是卧底终极对决 2025年08月20日",
+                part_title="P1 谁是卧底",
+                pub_date="2025-08-20",
+                duration_sec=7600,
+                subtitle_lan="asr-qwen3-1.7b",
+                subtitle_status="ok",
+                extra_meta={"demo": True},
+            ),
+            "lines": [
+                (10.00, 14.50, "大家好我们是四禧丸子，欢迎来到今晚的 MUMU 与全员游戏夜团播！"),
+                (15.20, 18.80, "今天沐霂、又一、恬豆还有梨安全员到齐，我们先抽签分组。"),
+                (720.00, 723.60, "大梨老师你刚才眼神躲闪，我严重怀疑你就是这轮的卧底！"),
+                (724.10, 727.90, "冤枉啊恬豆！明明是沐霂和又一一直在偷偷交换眼神，太爆了！"),
+                (1510.20, 1514.00, "梨安快投票，这一波黑话发言直接羞死了哈哈哈哈。"),
+                (2240.00, 2244.50, "恭喜裁判宣布本轮平局，全员一起唱一首歌庆祝一下！"),
+            ],
+        },
+        {
+            "video": VideoRecord(
+                bvid="BV1DEMO000004",
+                page=1,
+                cid=100004,
+                up_uid=1900141897,
+                up_name="梨安",
+                raw_up_name="梨安不迷路",
+                title="【直播回放】梨安生日会特别纪念晚会 2025年09月05日",
+                part_title="P1 生日会主舞台",
+                pub_date="2025-09-05",
+                duration_sec=7100,
+                subtitle_lan="asr-qwen3-1.7b",
+                subtitle_status="ok",
+                extra_meta={"demo": True},
+            ),
+            "lines": [
+                (40.00, 45.00, "欢迎大家来到梨安的生日会特别舞台，向心梨们晚上好！"),
+                (520.00, 524.80, "谢谢大家在弹幕里刷生日快乐，这一段黑话回顾看得我羞死了。"),
+                (1480.00, 1485.00, "下一首是专为今年生日会准备的歌，希望能一直陪在四禧丸子大家身边。"),
+            ],
+        },
+    ]
+
+    total_inserted = 0
+    total_dup = 0
+    for item in samples:
+        vid: VideoRecord = item["video"]
+        rows = [
+            SubtitleRow(
+                up_name=vid.up_name,
+                bvid=vid.bvid,
+                page=vid.page,
+                pub_date=vid.pub_date,
+                start_sec=s,
+                end_sec=e,
+                content=c,
+                scene_type="unknown",
+                is_visible=1,
+                source="demo_seed",
+            )
+            for s, e, c in item["lines"]
+        ]
+        ins, dup = db.save_video_and_subtitles(vid, rows, replace_existing=False)
+        total_inserted += ins
+        total_dup += dup
+
+    return {
+        "videos": len(samples),
+        "lines_inserted": total_inserted,
+        "lines_duplicate": total_dup,
+    }
 
 
 def test_wbi_signing_deterministic() -> None:
@@ -428,7 +562,6 @@ def test_voiceprint_classification_host_only_search_migration_and_sync(tmp_path:
     from sixiwanzi_corpus.sync_delta import apply_delta, build_manifest, export_delta
     from sixiwanzi_corpus.voiceprint import (
         DEFAULT_VOICEPRINTS_PATH,
-        classify_utterance_scores,
         is_re_watch_title,
         load_voiceprints,
         parse_time_to_sec,
@@ -447,38 +580,7 @@ def test_voiceprint_classification_host_only_search_migration_and_sync(tmp_path:
     assert is_re_watch_title("【直播回放】一起看迪迦奥特曼！！") is True
     assert is_re_watch_title("【直播回放】做个雪花酥【做完了】") is False
 
-    # 2. 校验四成员三段式分类规则（直判 host + 对应成员名 / 滑窗峰值 mixed / 邻接平滑 host / 边界 external 保持过滤）
-    seq = [
-        {"id": 1, "start_sec": 10.0, "end_sec": 14.0, "sim_mean": 0.16, "sim_peak": 0.19, "best_member": "又一"},
-        {"id": 2, "start_sec": 14.4, "end_sec": 17.8, "sim_mean": 0.49, "sim_peak": 0.546, "best_member": "又一", "peak_member": "又一"},
-        {"id": 3, "start_sec": 583.4, "end_sec": 584.5, "sim_mean": 0.58, "sim_peak": 0.58, "best_member": "又一"},
-        {"id": 4, "start_sec": 584.5, "end_sec": 586.1, "sim_mean": 0.46, "sim_peak": 0.46, "best_member": "又一", "member_sims": {"又一": 0.46, "沐霂": 0.22}},
-        {"id": 5, "start_sec": 586.1, "end_sec": 594.3, "sim_mean": 0.76, "sim_peak": 0.76, "best_member": "梨安"},
-        {"id": 6, "start_sec": 739.2, "end_sec": 741.4, "sim_mean": 0.31, "sim_peak": 0.31, "best_member": "沐霂"},
-        {"id": 7, "start_sec": 741.5, "end_sec": 744.1, "sim_mean": 0.491, "sim_peak": 0.491, "best_member": "又一"},
-    ]
-    classify_utterance_scores(seq)
-    assert [x["speaker_label"] for x in seq] == [
-        "external",
-        "mixed",
-        "host",
-        "host",
-        "host",
-        "external",
-        "external",
-    ]
-    assert [x["speaker_name"] for x in seq] == [
-        "",
-        "又一",
-        "又一",
-        "又一",
-        "梨安",
-        "",
-        "",
-    ]
-    assert seq[3]["reason"] == "smooth"
-
-    # 3. 校验旧库自动增量列迁移（模拟缺少 speaker_label / speaker_sim / voiceprint_status 的存量库）
+    # 2. 校验旧库自动增量列迁移（模拟缺少 speaker_label / speaker_sim / voiceprint_status 的存量库）
     legacy_db_path = tmp_path / "legacy.db"
     conn = sqlite3.connect(str(legacy_db_path))
     conn.executescript(
@@ -908,9 +1010,9 @@ def test_numeral_fuzzy_search_v12_rules_ingest_quality_and_multiprototype_sv(tmp
     from sixiwanzi_corpus.normalizer import expand_numeral_variants, load_rules
     from sixiwanzi_corpus.voiceprint import (
         build_member_prototype_matrix,
-        classify_utterance_scores,
         reduce_prototype_sims,
     )
+    from sixiwanzi_corpus.voiceprint_guard import decide as guard_decide
 
     # 1. 校验 v1.2 扩充纠错规则（Tier 1 零歧义 + Tier 2 语境保护）
     load_rules.cache_clear()
@@ -971,17 +1073,30 @@ def test_numeral_fuzzy_search_v12_rules_ingest_quality_and_multiprototype_sv(tmp
     assert reduced[0, 0] == pytest.approx(1.0, abs=1e-5)
     assert reduced[1, 1] == pytest.approx(1.0, abs=1e-5)
 
-    seq = [
-        {"id": 1, "start_sec": 1.0, "end_sec": 3.0, "sim_mean": 0.48, "sim_peak": 0.48, "best_member": "沐霂"},
-        {"id": 2, "start_sec": 4.0, "end_sec": 6.0, "sim_mean": 0.48, "sim_peak": 0.48, "best_member": "梨安"},
-    ]
-    classify_utterance_scores(
-        seq,
-        host_thr=0.50,
-        per_member_thresholds={"沐霂": {"host_thr": 0.47}},
+    # 校验 Guard v2 读取 per_member 独立阈值生效（沐霂 0.47 放行，梨安 0.50 拦下）
+    x_mumu = np.array([0.48, 0.0, 0.0, np.sqrt(1.0 - 0.48**2)], dtype=np.float32)
+    x_lian = np.array([0.0, 0.0, 0.48, np.sqrt(1.0 - 0.48**2)], dtype=np.float32)
+    mat4 = np.hstack([mat, np.zeros((3, 1), dtype=np.float32)])
+    feats = {
+        "X_fp16": np.stack([x_mumu, x_lian]).astype(np.float16),
+        "W_fp16": np.zeros((0, 4), dtype=np.float16),
+        "wi": np.zeros(0, dtype=np.int32),
+        "rms": np.zeros(0, dtype=np.float32),
+        "p90": np.zeros(2, dtype=np.float32),
+    }
+    res, _ = guard_decide(
+        feats,
+        np.array([1.0, 4.0], dtype=np.float32),
+        np.array([3.0, 6.0], dtype=np.float32),
+        "四禧丸子",
+        names,
+        mat4,
+        owners,
+        {"host_thr": 0.50, "per_member": {"沐霂": {"host_thr": 0.47}}},
+        {"confirmed_members": ["沐霂", "梨安"]},
     )
-    assert seq[0]["speaker_label"] == "host" and seq[0]["speaker_name"] == "沐霂"
-    assert seq[1]["speaker_label"] == "external"
+    assert res[0][0] == "host" and res[0][2] == "沐霂"
+    assert res[1][0] == "external"
 
 
 def test_qwen_segmenter_five_optimizations() -> None:

@@ -1787,7 +1787,3 @@ class CorpusDB:
             "items": [dict(r) for r in rows],
         }
 
-    def rebuild_fts(self) -> None:
-        """如手动修改过字幕或迁移导入数据，可一键重建 FTS5 索引."""
-        with self.session() as conn:
-            conn.execute("INSERT INTO subtitles_fts(subtitles_fts) VALUES('rebuild');")

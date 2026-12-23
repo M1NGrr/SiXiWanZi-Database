@@ -1,9 +1,6 @@
 ﻿param(
-    [int]$Limit = 10,
     [int]$ChunkParts = 200,
-    [switch]$SkipIngest,
-    [switch]$SkipAsr,
-    [switch]$SyncOnly,
+    [switch]$SyncOnly, # 保留兼容开关：本脚本现已统一为纯差量热同步模式，不再直写主库
     [switch]$NonInteractive
 )
 
@@ -30,7 +27,6 @@ $Conf = @{
     CLOUD_HOST    = ""
     CLOUD_APP_DIR = "/opt/sixiwanzi"
     PUBLIC_URL    = ""
-    INGEST_LIMIT  = "$Limit"
 }
 if (Test-Path $ConfFile) {
     Get-Content $ConfFile -Encoding UTF8 | ForEach-Object {
@@ -55,7 +51,6 @@ if (-not $Conf["CLOUD_HOST"]) {
         "CLOUD_HOST=$($Conf['CLOUD_HOST'])"
         "CLOUD_APP_DIR=$($Conf['CLOUD_APP_DIR'])"
         "PUBLIC_URL=$($Conf['PUBLIC_URL'])"
-        "INGEST_LIMIT=$($Conf['INGEST_LIMIT'])"
     )
     [System.IO.File]::WriteAllLines($ConfFile, $lines, (New-Object System.Text.UTF8Encoding($false)))
     Write-Host "[OK] 已保存服务器配置到 $ConfFile`n" -ForegroundColor Green
@@ -64,16 +59,9 @@ if (-not $Conf["CLOUD_HOST"]) {
 $CloudHost   = $Conf["CLOUD_HOST"]
 $CloudAppDir = $Conf["CLOUD_APP_DIR"]
 $PublicUrl   = $Conf["PUBLIC_URL"].TrimEnd("/")
-if ($PSBoundParameters.ContainsKey("Limit")) {
-    $EffLimit = $Limit
-} elseif ($Conf["INGEST_LIMIT"]) {
-    $EffLimit = [int]$Conf["INGEST_LIMIT"]
-} else {
-    $EffLimit = 10
-}
 
 Write-Host "========================================================" -ForegroundColor Cyan
-Write-Host " 四禧丸子直播语料库 · 本地增量更新 & 极速热同步上云" -ForegroundColor Cyan
+Write-Host " 四禧丸子直播语料库 · 主库差量极速热同步上云" -ForegroundColor Cyan
 Write-Host " 目标服务器: $CloudHost ($CloudAppDir)" -ForegroundColor Gray
 Write-Host " 公开站点:   $PublicUrl" -ForegroundColor Gray
 Write-Host "========================================================`n" -ForegroundColor Cyan
@@ -88,38 +76,8 @@ try {
     Write-Host "[提示] 暂未读取到同步前公网统计，继续执行同步..." -ForegroundColor Yellow
 }
 
-# ── 第 1 步：本地增量登记新回放 + Qwen3-ASR 转录 + 声纹打分 + 词表纠错 ──
-if (-not $SyncOnly -and -not $SkipIngest) {
-    Write-Host "`n==> [1/5] 增量拉取 4 位成员最新直播回放元信息（每人检查最近 $EffLimit 场）..." -ForegroundColor Cyan
-    & $Py run.py ingest-up all --limit $EffLimit
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "[WARN] 抓取阶段返回非零状态（可能是 B 站 Cookie 过期，可运行 python run.py login 续期）" -ForegroundColor Yellow
-    }
-
-    if (-not $SkipAsr) {
-        $QwenPy = Join-Path $Root ".venv-qwen-asr\Scripts\python.exe"
-        if (-not (Test-Path $QwenPy)) {
-            throw "未找到 Qwen3-ASR 虚拟环境 Python: $QwenPy"
-        }
-        $env:PYTORCH_CUDA_ALLOC_CONF = "garbage_collection_threshold:0.6,max_split_size_mb:64"
-        Write-Host "`n==> [2/5] 调用本地 GPU Qwen3-ASR-1.7B 转录待处理新分 P..." -ForegroundColor Cyan
-        & $QwenPy scripts\qwen3_backfill.py --mode pending
-
-        Write-Host "`n==> [3/5] 为新转录分 P 执行 5-Prototype GPU 声纹打分..." -ForegroundColor Cyan
-        & $Py run.py score-voiceprints --limit 0
-    } else {
-        Write-Host "`n==> [2-3/5] 已按参数跳过本地 Qwen3-ASR 与声纹打分 (-SkipAsr)" -ForegroundColor DarkGray
-    }
-
-    Write-Host "`n==> [4/5] 执行专有名词纠错修复与 FTS5 索引优化..." -ForegroundColor Cyan
-    & $Py run.py normalize-corpus
-    & $Py run.py optimize-db
-} else {
-    Write-Host "`n==> [1-4/5] 已跳过本地抓取，直接比对并同步本地与云端的差异数据..." -ForegroundColor DarkGray
-}
-
-# ── 第 2 步：远程清单比对 + 分批生成并热合并增量补丁包（防低配云主机大包 OOM） ──
-Write-Host "`n==> [5/5] 拉取云端数据清单并计算极速增量补丁（单批上限: $ChunkParts 分P）..." -ForegroundColor Cyan
+# ── 第 1 步：远程清单比对 + 分批生成并热合并增量补丁包（防低配云主机大包 OOM） ──
+Write-Host "`n==> [1/2] 拉取云端数据清单并计算极速增量补丁（单批上限: $ChunkParts 分P）..." -ForegroundColor Cyan
 $ManifestFile = Join-Path $Root "data\tmp_asr\remote_manifest.json"
 $DeltaFile    = Join-Path $Root "data\tmp_asr\sixiwanzi_delta.json.gz"
 Remove-Item -Force -ErrorAction SilentlyContinue $ManifestFile, $DeltaFile
@@ -187,7 +145,7 @@ while ($true) {
     }
     $PrevTotalChanged = $TotalChangedNow
 
-    # ── 第 3 步：秒传小补丁到云端服务器并 WAL 热写入（零停服） ──
+    # ── 第 2 步：秒传小补丁到云端服务器并 WAL 热写入（零停服） ──
     $BatchTag = if ($ExportInfo.parts_remaining -gt 0 -or $Round -gt 1) { "[批次 $Round | 剩余 $($ExportInfo.parts_remaining) 分P] " } else { "" }
     Write-Host ("`n    {0}正在上传增量补丁 ({1} 分P / {2:N0} 条字幕 / {3} KB) 到 {4} ..." -f `
         $BatchTag, $ExportInfo.parts_changed, $ExportInfo.subtitles_exported, $ExportInfo.delta_size_kb, $CloudHost) -ForegroundColor Cyan
@@ -211,7 +169,7 @@ while ($true) {
 
 Remove-Item -Force -ErrorAction SilentlyContinue $ManifestFile, $DeltaFile
 
-# ── 第 4 步：自动验收公网首页实时统计数据 ──
+# ── 同步后自动验收公网首页实时统计数据 ──
 Write-Host "`n========================================================" -ForegroundColor Green
 Write-Host " 增量热同步成功！共 $Round 批，写入 $TotalPartsApplied 个分P / $TotalSubsInserted 条字幕（累计 $([math]::Round($TotalDeltaKb, 2)) KB）" -ForegroundColor Green
 try {

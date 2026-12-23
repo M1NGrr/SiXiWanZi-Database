@@ -130,14 +130,23 @@ sudo systemctl reload caddy
 
 ---
 
-## 四、后续定期更新云端数据（5 分钟增量同步）
+## 四、后续定期更新云端数据（隔离增量 + 零停服差量热同步）
 
-每过 1~2 周在本地电脑跑一次追新：
+日常增量追新推荐直接使用隔离缓存库四阶段自动同步脚本（已支持注册为 Windows 定时任务，详见 [OPS_CHEATSHEET.md](OPS_CHEATSHEET.md)）：
 
 ```powershell
-.\.venv\Scripts\python.exe run.py ingest-up all --limit 10
-powershell -ExecutionPolicy Bypass -File scripts\run_qwen3_correction.ps1 -Mode pending
+# 自动完成：多源增量发现 → 隔离缓存库 Qwen3 转录 / Guard v2 声纹 / 词表纠错 → 原子合入主库 → 差量热同步上云
+powershell -ExecutionPolicy Bypass -File scripts\auto_sync.ps1 -Limit 10
 ```
-（或直接运行 `scripts\sync_to_cloud.ps1` 自动串联元信息追新 → Qwen3 转录 → 5-Prototype 声纹 → 词表纠错 → FTS5 优化 → 增量热同步上云。）
 
-然后用 `rsync`（仅传增量块，通常几十秒）或 `scp` 替换云端 `/opt/sixiwanzi/data/sixiwanzi_subtitles.db` 并执行 `sudo systemctl restart sixiwanzi-api` 即可无缝生效。
+若只需手动将本地主库的新增转录、手动补录或 `/admin` 人工校对改动同步到云端，直接运行差量热同步脚本（按批导出 `.json.gz` 增量补丁经 SSH 在云端 WAL 热写入，**不中断公网访问、无需整库覆盖或重启服务**）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\sync_to_cloud.ps1
+```
+
+若更新了前后端代码或站点公告（`config/announcements.json`），先 `git push` 到 GitHub，再运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\deploy_code_only.ps1
+```

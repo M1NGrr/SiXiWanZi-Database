@@ -205,88 +205,6 @@ def save_voiceprints(data: Dict[str, Any], path: Path = DEFAULT_VOICEPRINTS_PATH
     return path
 
 
-def classify_utterance_scores(
-    items: List[Dict[str, Any]],
-    *,
-    host_thr: float = DEFAULT_THRESHOLDS["host_thr"],
-    peak_thr: float = DEFAULT_THRESHOLDS["peak_thr"],
-    smooth_floor: float = DEFAULT_THRESHOLDS["smooth_floor"],
-    strong_neighbor: float = DEFAULT_THRESHOLDS["strong_neighbor"],
-    neighbor_gap: float = DEFAULT_THRESHOLDS["neighbor_gap"],
-    per_member_thresholds: Optional[Dict[str, Dict[str, float]]] = None,
-) -> List[Dict[str, Any]]:
-    """纯 Python 四成员三段式声纹判定（支持按成员独立阈值，不依赖 numpy/onnx）."""
-    pm = per_member_thresholds or {}
-
-    def _m_thr(member: str, key: str, default_val: float) -> float:
-        cfg = pm.get(member)
-        if cfg and key in cfg:
-            return float(cfg[key])
-        return default_val
-
-    for it in items:
-        sim_mean = float(it.get("sim_mean", 0.0))
-        sim_peak = float(it.get("sim_peak", sim_mean))
-        best_member = str(it.get("best_member") or "")
-        peak_member = str(it.get("peak_member") or best_member)
-        eff_host_thr = _m_thr(best_member, "host_thr", host_thr)
-        eff_peak_thr = _m_thr(peak_member, "peak_thr", peak_thr)
-        if sim_mean >= eff_host_thr:
-            it["speaker_label"] = "host"
-            it["speaker_name"] = best_member
-            it["reason"] = "direct"
-        elif sim_peak >= eff_peak_thr:
-            it["speaker_label"] = "mixed"
-            it["speaker_name"] = peak_member
-            it["reason"] = "peak"
-        else:
-            it["speaker_label"] = "external"
-            it["speaker_name"] = ""
-            it["reason"] = "low"
-
-    n = len(items)
-    for i, it in enumerate(items):
-        if it["speaker_label"] != "external":
-            continue
-        start_i = float(it["start_sec"])
-        end_i = float(it["end_sec"])
-        member_sims = it.get("member_sims")
-
-        def _neighbor_match(nb: Dict[str, Any], gap: float) -> Optional[Tuple[float, str]]:
-            if gap > neighbor_gap:
-                return None
-            nb_sim = float(nb.get("sim_mean", 0.0))
-            nb_name = str(nb.get("speaker_name") or nb.get("best_member") or "")
-            eff_strong = _m_thr(nb_name, "strong_neighbor", strong_neighbor)
-            if nb_sim < eff_strong:
-                return None
-            if isinstance(member_sims, dict) and nb_name:
-                cur_sim_for_nb = float(member_sims.get(nb_name, 0.0))
-            else:
-                cur_best = str(it.get("best_member") or "")
-                if cur_best and nb_name and cur_best != nb_name:
-                    return None
-                cur_sim_for_nb = float(it.get("sim_mean", 0.0))
-            eff_floor = _m_thr(nb_name, "smooth_floor", smooth_floor)
-            if cur_sim_for_nb >= eff_floor:
-                return (nb_sim, nb_name)
-            return None
-
-        cand_prev = _neighbor_match(items[i - 1], start_i - float(items[i - 1]["end_sec"])) if i > 0 else None
-        cand_next = _neighbor_match(items[i + 1], float(items[i + 1]["start_sec"]) - end_i) if i + 1 < n else None
-        chosen = None
-        if cand_prev and cand_next:
-            chosen = cand_prev if cand_prev[0] >= cand_next[0] else cand_next
-        else:
-            chosen = cand_prev or cand_next
-        if chosen is not None:
-            it["speaker_label"] = "host"
-            it["speaker_name"] = chosen[1]
-            it["reason"] = "smooth"
-
-    return items
-
-
 def _parse_song_intervals_from_meta(raw_extra_meta: Any) -> Optional[List[Dict[str, Any]]]:
     """从 videos.extra_meta 解析 AST 持久化的 song_intervals 列表（旧存量无该键时返回 None）."""
     if raw_extra_meta is None:
@@ -551,12 +469,6 @@ class _OnnxBatchExtractor:
                 emb = emb / np.maximum(norms, 1e-8)
                 out[chunk_idx] = emb
         return out
-
-    def compute_single(self, mono: Any, sr: int = 16000) -> Any:
-        feat = _extract_kaldi_fbank(mono, sr=sr)
-        if feat is None:
-            return None
-        return self.compute_batch_from_fbanks([feat], batch_size=1)[0]
 
 
 def _create_sv_engine(
@@ -1307,17 +1219,6 @@ def _score_prefetched_part(
     pack = precomputed_pack or _prepare_part_fbanks(
         mono, sr, sub_rows, song_intervals=intervals, cpu=engine_kind != "onnx_gpu"
     )
-    if "whole_fbanks" in pack:
-        # 兼容旧预取调用者。旧包无 RMS，不把低分窗当外部语音，也不复用为 v2 缓存。
-        positions = {r["id"]: i for i, r in enumerate(sub_rows)}
-        index = [positions[item[0]] for item in pack["whole_meta"]]
-        pack = {
-            "chunks": pack["whole_fbanks"], "index": index, "windows": pack["win_fbanks"],
-            "wi": [index[i] for i in pack["win_owners"]], "rms": [0.] * len(pack["win_owners"]),
-            "p90": [0.] * len(sub_rows), "songs": pack.get("song_win_fbanks", []),
-            "si": pack.get("song_win_owners", []),
-        }
-        write_cache = False
     features, songs = _extract_features(pack, engine_kind, engine, batch_size, sr, vp_mat.shape[1])
     owners = proto_member_idx if proto_member_idx is not None else list(range(len(member_names)))
     song_updates = {}
@@ -1389,88 +1290,6 @@ def _load_part_mono_audio(
             save_copy.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(wav_path, save_copy)
         return mono, sr
-
-
-def score_video_part(
-    db: CorpusDB,
-    cfg: AppConfig,
-    bvid: str,
-    page: int,
-    *,
-    extractor: Any,
-    voiceprints_data: Dict[str, Any],
-    bili: BilibiliClient,
-    engine_kind: str = "sherpa_cpu",
-    batch_size: int = 64,
-    keep_audio: bool = False,
-    progress_cb: Optional[ProgressCallback] = None,
-    model_path: Path = DEFAULT_MODEL_PATH,
-    write_cache: bool = True,
-) -> Dict[str, Any]:
-    """对单个分 P 的所有字幕执行四成员 CAM++ 声纹打分并写回 SQLite."""
-    vid = db.get_video(bvid, page)
-    if not vid:
-        raise ValueError(f"数据库中未找到视频记录: {bvid} P{page}")
-
-    up_name = str(vid["up_name"])
-    members_vp = voiceprints_data.get("members") or {}
-    if not members_vp:
-        raise ValueError("声纹库为空，请先执行 enroll-voiceprint")
-
-    member_names, vp_mat, proto_member_idx = build_member_prototype_matrix(members_vp)
-    thrs = voiceprints_data.get("thresholds") or DEFAULT_THRESHOLDS
-
-    with db.session() as conn:
-        sub_rows = conn.execute(
-            """
-            SELECT id, start_sec, end_sec, content
-              FROM subtitles
-             WHERE bvid = ? AND page = ?
-             ORDER BY start_sec ASC, id ASC
-            """,
-            (bvid, page),
-        ).fetchall()
-
-    if not sub_rows:
-        db.update_part_voiceprint_scores(bvid, page, [], status="done")
-        return {"bvid": bvid, "page": page, "total": 0, "host": 0, "mixed": 0, "external": 0}
-
-    t0 = time.perf_counter()
-    if progress_cb:
-        progress_cb(
-            f"下载音频并声纹打分: {up_name} {bvid} P{page} ({len(sub_rows)} 条字幕) | {str(vid.get('title') or '')[:28]}"
-        )
-    mono, sr = _load_part_mono_audio(
-        bili,
-        bvid,
-        page,
-        vid.get("cid"),
-        vid.get("extra_meta"),
-        keep_audio=keep_audio,
-    )
-    elapsed_dl = time.perf_counter() - t0
-
-    return _score_prefetched_part(
-        db,
-        bvid,
-        page,
-        up_name,
-        sub_rows,
-        engine_kind=engine_kind,
-        engine=extractor,
-        vp_mat=vp_mat,
-        member_names=member_names,
-        proto_member_idx=proto_member_idx,
-        thrs=thrs,
-        batch_size=batch_size,
-        mono=mono,
-        sr=sr,
-        elapsed_dl=elapsed_dl,
-        raw_extra_meta=vid.get("extra_meta"),
-        model_path=model_path,
-        write_cache=write_cache,
-        progress_cb=progress_cb,
-    )
 
 
 def run_voiceprint_scoring(

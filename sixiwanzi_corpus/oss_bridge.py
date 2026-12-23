@@ -129,21 +129,6 @@ class CloudProbeResult:
     error: str = ""
 
 
-def compute_oss_expiry_iso(completed_at: str) -> str:
-    """与云主机 oss_cleanup.py 对齐：completed_at 北京日期 +3 天 23:59:00+08:00."""
-    if not completed_at:
-        return ""
-    try:
-        dt = datetime.fromisoformat(completed_at)
-    except ValueError:
-        return ""
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=BEIJING_TZ)
-    day = dt.astimezone(BEIJING_TZ).date() + timedelta(days=3)
-    due = datetime(day.year, day.month, day.day, 23, 59, 0, tzinfo=BEIJING_TZ)
-    return due.isoformat()
-
-
 def _build_remote_probe_script(since_date: str = "") -> str:
     return f"""
 import datetime as dt

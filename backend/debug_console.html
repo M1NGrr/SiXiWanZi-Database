@@ -2494,9 +2494,6 @@ async function loadSubtitles(page) {
   syncSubBatchBar();
 }
 
-function runSearch(page) { setSubMode('subtitle', { autoLoad: false }); return loadSubtitles(page); }
-function loadReviewQueue(page) { return loadSubtitles(page); }
-
 function openStreamFilters(mode, bvid, page) {
   switchTab('search');
   setSubMode(mode, { autoLoad: false });
