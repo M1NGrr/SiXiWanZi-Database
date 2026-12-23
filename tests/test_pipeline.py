@@ -4444,3 +4444,102 @@ def test_list_voiceprint_targets_upgrade_v2_resumable(tmp_path: Path):
     assert "BV1V2OK0002" not in legacy_only
     normal_only = [t["bvid"] for t in list_voiceprint_targets(db, limit=0)]
     assert normal_only == ["BV1NONE0003"]
+
+
+def test_search_and_sessions_escape_like_wildcards_and_guard_broad_symbol_queries(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """验证 LIKE 通配符(%/_)严格转义、/sessions 联想不发生通配符膨胀，以及宽范围纯符号检索快速返回 HTTP 400."""
+    from fastapi.testclient import TestClient
+
+    from backend.app import create_app
+    from sixiwanzi_corpus import search as search_mod
+    from sixiwanzi_corpus.db import SubtitleRow, VideoRecord
+    from sixiwanzi_corpus.sessions import rebuild_live_sessions
+
+    db_file = tmp_path / "like_guard.db"
+    db = CorpusDB(db_file)
+    db.init_db()
+    db.save_video_and_subtitles(
+        VideoRecord(
+            bvid="BV1SYMB00001",
+            page=1,
+            up_name="又一",
+            title="【直播回放】普通场次 2026年12月20日21点场",
+            part_title="P1",
+            pub_date="2026-12-20",
+            duration_sec=600,
+            subtitle_status="ok",
+        ),
+        [
+            SubtitleRow(up_name="又一", bvid="BV1SYMB00001", page=1, pub_date="2026-12-20", start_sec=1.0, end_sec=2.0, content="嗯。"),
+            SubtitleRow(up_name="又一", bvid="BV1SYMB00001", page=1, pub_date="2026-12-20", start_sec=3.0, end_sec=4.0, content="电量100%满格"),
+            SubtitleRow(up_name="又一", bvid="BV1SYMB00001", page=1, pub_date="2026-12-20", start_sec=5.0, end_sec=6.0, content="文件名a_b测试"),
+            SubtitleRow(up_name="又一", bvid="BV1SYMB00001", page=1, pub_date="2026-12-20", start_sec=7.0, end_sec=8.0, content="真的吗！？"),
+        ],
+    )
+    db.save_video_and_subtitles(
+        VideoRecord(
+            bvid="BV1SYMB00002",
+            page=1,
+            up_name="沐霂",
+            title="【直播回放】进度100%_测试 2026年12月21日20点场",
+            part_title="P1",
+            pub_date="2026-12-21",
+            duration_sec=600,
+            subtitle_status="ok",
+        ),
+        [
+            SubtitleRow(up_name="沐霂", bvid="BV1SYMB00002", page=1, pub_date="2026-12-21", start_sec=1.0, end_sec=2.0, content="普通台词"),
+        ],
+    )
+    rebuild_live_sessions(db)
+
+    client = TestClient(create_app(db_path=db_file, enable_admin=False))
+
+    # 1. /api/v1/sessions 中 % 与 _ 只能按字面匹配，不能通配全部场次
+    for sym in ("%", "_"):
+        resp = client.get("/api/v1/sessions", params={"q": sym})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["total"] == 1
+        assert body["items"][0]["session_title"] == "进度100%_测试"
+
+    # 2. 单视频/小范围检索下 %、_、！？ 按字面精确命中，不发生通配符膨胀
+    r_pct = client.get("/api/v1/search", params={"q": "%", "bvid": "BV1SYMB00001"})
+    assert r_pct.status_code == 200
+    assert [it["content"] for it in r_pct.json()["items"]] == ["电量100%满格"]
+
+    r_under = client.get("/api/v1/search", params={"q": "_", "bvid": "BV1SYMB00001"})
+    assert r_under.status_code == 200
+    assert [it["content"] for it in r_under.json()["items"]] == ["文件名a_b测试"]
+
+    r_punct = client.get("/api/v1/search", params={"q": "！？", "bvid": "BV1SYMB00001"})
+    assert r_punct.status_code == 200
+    assert [it["content"] for it in r_punct.json()["items"]] == ["真的吗！？"]
+
+    # 上下文窗口 matched_ids 同样严格按字面匹配
+    r_ctx = client.get("/api/v1/videos/BV1SYMB00001/subtitles", params={"page": 1, "q": "%"})
+    assert r_ctx.status_code == 200
+    ctx_data = r_ctx.json()
+    matched_set = set(ctx_data["matched_ids"])
+    assert [it["content"] for it in ctx_data["items"] if it["id"] in matched_set] == ["电量100%满格"]
+
+    # 3. 超过 _PART_LIMIT 的宽范围纯符号查询必须快速拒绝并返回 HTTP 400（避免全表扫 504）
+    monkeypatch.setattr(search_mod, "_PART_LIMIT", 1)
+    for path, params in (
+        ("/api/v1/search", {"q": "%"}),
+        ("/api/v1/search/grouped", {"q": "！？"}),
+        ("/api/v1/search/export", {"q": "_"}),
+    ):
+        resp = client.get(path, params=params)
+        assert resp.status_code == 400
+        assert "中文、英文或数字" in resp.json()["detail"]
+
+    # 即使全局受限，限定单 BV 后依然允许安全字面检索与导出
+    r_scoped = client.get("/api/v1/search", params={"q": "%", "bvid": "BV1SYMB00001"})
+    assert r_scoped.status_code == 200
+    assert r_scoped.json()["totals"]["lines"] == 1
+    r_exp = client.get("/api/v1/search/export", params={"q": "%", "bvid": "BV1SYMB00001"})
+    assert r_exp.status_code == 200
+    assert len(r_exp.content.decode("utf-8-sig").splitlines()) == 2

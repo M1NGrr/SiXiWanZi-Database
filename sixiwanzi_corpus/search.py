@@ -24,6 +24,15 @@ class SearchTimeoutError(RuntimeError):
     """只读检索超过 SQLite progress handler 熔断时限."""
 
 
+class SearchQueryError(ValueError):
+    """检索条件无效或包含无法走全文索引的宽泛纯符号查询."""
+
+
+def _escape_like(value: str) -> str:
+    """转义 SQLite LIKE 通配符（配合 ESCAPE '!' 使用）."""
+    return value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+
+
 _DEFAULT_SEARCH_TIMEOUT_SEC = 15.0
 _DEFAULT_EXPORT_TIMEOUT_SEC = 45.0
 _PROGRESS_HANDLER_STEP = 10_000
@@ -264,15 +273,20 @@ class _SearchPlan:
             "unknown": " AND s.speaker_label = 'unknown'",
         }.get(self.source, "")
         self.params = []
-        if not self.expr and req.q.strip():
-            self.filters += " AND s.content LIKE ?"
-            self.params.append(f"%{req.q.strip()}%")
+        self.symbol_only = bool(not self.expr and req.q.strip())
+        if self.symbol_only:
+            self.filters += " AND s.content LIKE ? ESCAPE '!'"
+            self.params.append(f"%{_escape_like(req.q.strip())}%")
 
         self.counts: Dict[_PartKey, int] = {}
         self.hits: Optional[Dict[_PartKey, List[_Hit]]] = None
         self.ranked: Optional[List[int]] = None
         if self.parts:
             scoped = bool(req.bvid or req.session_id) or len(self.parts) <= _PART_LIMIT
+            if self.symbol_only and not scoped:
+                raise SearchQueryError(
+                    "全库检索需包含至少一个中文、英文或数字字符；纯标点或符号请先选定单场直播或缩小日期范围后再搜"
+                )
             rank_k = rank_limit if req.sort == "relevance" else 0
             if (self.expr and index and not scoped
                     and self.source in MASKS and (self.source == "all" or index.blocks is not None)):
@@ -931,9 +945,9 @@ class SearchService:
                 if word == "团播":
                     clauses.append("ls.scene_type = 'group'")
                 else:
-                    like = f"%{word}%"
+                    like = f"%{_escape_like(word)}%"
                     clauses.append(
-                        "(ls.session_title LIKE ? OR ls.live_date LIKE ? OR ls.up_name LIKE ?)"
+                        "(ls.session_title LIKE ? ESCAPE '!' OR ls.live_date LIKE ? ESCAPE '!' OR ls.up_name LIKE ? ESCAPE '!')"
                     )
                     params.extend([like, like, like])
 

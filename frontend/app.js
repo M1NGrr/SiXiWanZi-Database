@@ -1173,7 +1173,9 @@
         } catch {
           // Ignore non-JSON error responses (e.g. Nginx HTML 504)
         }
-        throw new Error(detail ? `${detail}（HTTP ${res.status}）` : 'HTTP ' + res.status);
+        const err = new Error(detail ? `${detail}（HTTP ${res.status}）` : 'HTTP ' + res.status);
+        err.status = res.status;
+        throw err;
       }
       const data = await res.json();
       if (signal.aborted) return;
@@ -1222,12 +1224,16 @@
       if (signal.aborted || err.name === 'AbortError') return;
       el('stat').innerHTML = '<div><span class="caption">SEARCH ERROR</span><div class="totals">检索失败</div></div>';
       renderBack(isLocked);
-      el('stream').innerHTML =
-        `<div class="empty search-error" role="alert"><h3>无法载入检索结果</h3><p>${escape(err.message)}</p>` +
-        '<button data-retry>重试</button>' +
-        (actualMode === 0 ? '<button data-option="view" data-value="1">改用逐条视图</button>' : '') +
-        (actualMode === 1 && state.sort === 2 ? '<button data-option="sort" data-value="0">改用最新排序</button>' : '') +
-        '</div>';
+      el('stream').innerHTML = err?.status === 400
+        ? `<div class="empty search-error" role="alert"><h3>检索条件需要调整</h3><p>${escape(err.message)}</p>` +
+          (query.value ? '<button data-clear>清空关键词</button>' : '') +
+          (chips.children.length ? '<button data-reset>清空筛选条件</button>' : '') +
+          '</div>'
+        : `<div class="empty search-error" role="alert"><h3>无法载入检索结果</h3><p>${escape(err.message)}</p>` +
+          '<button data-retry>重试</button>' +
+          (actualMode === 0 ? '<button data-option="view" data-value="1">改用逐条视图</button>' : '') +
+          (actualMode === 1 && state.sort === 2 ? '<button data-option="sort" data-value="0">改用最新排序</button>' : '') +
+          '</div>';
     } finally {
       interaction.abort();
     }
@@ -1451,7 +1457,7 @@
       const hits = [];
       items.forEach((item, idx) => { if (matched.has(item.id)) hits.push(idx); });
       el('matchSource').hidden = source === 'all';
-      el('matchSource').textContent = source === 'host_verified' ? '已识别主播' : '无关音轨';
+      el('matchSource').textContent = source === 'host_verified' ? '已识别主播' : source === 'external' ? '无关音轨' : '';
       el('matchedLines').querySelector('b').textContent = fmt(hits.length);
       for (const id of ['matchedLines', 'prevHit', 'nextHit']) {
         el(id).hidden = !filtered;
@@ -1595,7 +1601,6 @@
     frame.title = 'B 站原片 · ' + el('contextTitle').textContent;
     frame.referrerPolicy = 'strict-origin-when-cross-origin';
     frame.allow = 'autoplay; fullscreen';
-    frame.allowFullscreen = true;
     frame.setAttribute('scrolling', 'no');
     frame.setAttribute('frameborder', '0');
     frame.src =
