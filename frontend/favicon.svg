@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Editorial warm-paper seal with crisp ink frame (high contrast on both dark & light browser tabs) -->
+  <rect x="2.5" y="2.5" width="59" height="59" rx="14" fill="#F6F5F1" stroke="#191917" stroke-width="3.5"/>
+  <!-- Four signature member-color "丸子" (沐霂 / 又一 / 恬豆 / 梨安) -->
+  <g stroke="#191917" stroke-width="2">
+    <circle cx="21" cy="21" r="10.2" fill="#8ECA85"/>
+    <circle cx="43" cy="21" r="10.2" fill="#E9BE14"/>
+    <circle cx="21" cy="43" r="10.2" fill="#82BDD0"/>
+    <circle cx="43" cy="43" r="10.2" fill="#E67C89"/>
+  </g>
+  <!-- Subtle glossy highlights echoing logo.webp -->
+  <g fill="#FFFFFF" opacity="0.62">
+    <circle cx="17.8" cy="17.6" r="2.4"/>
+    <circle cx="39.8" cy="17.6" r="2.4"/>
+    <circle cx="17.8" cy="39.6" r="2.4"/>
+    <circle cx="39.8" cy="39.6" r="2.4"/>
+  </g>
+  <!-- Center 4-point sparkle echoing the stars in official logo -->
+  <path d="M32 23.2 L34.3 29.7 L40.8 32 L34.3 34.3 L32 40.8 L29.7 34.3 L23.2 32 L29.7 29.7 Z"
+        fill="#FFF7C8" stroke="#191917" stroke-width="1.8" stroke-linejoin="round"/>
+</svg>

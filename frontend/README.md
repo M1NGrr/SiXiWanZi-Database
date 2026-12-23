@@ -8,6 +8,7 @@
 - `styles.css`：完整样式、明暗双主题与精致画报流 v2 视觉动效（微纸纹、双层纸卡阴影与微抬升、112° 斜向翻页主题过渡、抽纸活页弹窗、分段滑块、骨架屏与逐项展开、声波指示器）
 - `app.js`：零依赖原生 JS 交互与后端只读 API 对接
 - `config.js`：前后端分离部署配置（`API_BASE`、`FEEDBACK_VIDEO_URL` 及署名链接）
+- `favicon.svg` / `favicon.ico` / `apple-touch-icon.png`：四禧丸子四色丸子印章站点图标（矢量 SVG、多尺寸 ICO 与 iOS 主屏图标）
 - `images/`：已压缩优化的 WebP 视觉资源（Logo、背景、四位成员立绘与 Q 版头像）
 
 ## 对接后端只读 API 契约（`backend/routers/public.py`）
