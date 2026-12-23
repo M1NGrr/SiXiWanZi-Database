@@ -26,9 +26,18 @@
   }
   sync();
   button.addEventListener('click',()=>{
-   apply(page.dataset.theme==='dark'?'light':'dark');
-   sync();
-   try{localStorage.setItem(key,page.dataset.theme)}catch{}
+   const next=page.dataset.theme==='dark'?'light':'dark';
+   const commit=()=>{
+    apply(next);
+    sync();
+    try{localStorage.setItem(key,page.dataset.theme)}catch{}
+   };
+   const reduced=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+   if(!reduced&&typeof document.startViewTransition==='function'){
+    document.startViewTransition(commit);
+   }else{
+    commit();
+   }
   });
  });
 })();
@@ -67,7 +76,7 @@
     <div id="chips" class="tags" aria-live="polite"></div>
    </form>
   </div>
-  <div class="imprint"><span class="caption">SIXIWANZI ARCHIVE</span><a class="cue" href="#members" aria-label="向下浏览主播">SCROLL</a></div>
+  <div class="imprint"><span class="caption">SIXIWANZI ARCHIVE</span><a class="cue" href="#members" aria-label="向下浏览主播">SCROLL</a><span id="archiveStats" class="imprint-live" hidden></span></div>
  </section>
 
  <section id="members" aria-labelledby="memberTitle">

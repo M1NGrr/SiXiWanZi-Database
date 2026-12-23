@@ -120,6 +120,10 @@
   applySiteLinks({});
 
   // ---- Build Member Roster & Filter Controls ----
+  const prefersReducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const supportsHover = matchMedia('(hover: hover)').matches;
+  el('recentFilter').insertAdjacentHTML('afterbegin', '<span class="seg-ink" aria-hidden="true"></span>');
+
   MEMBERS.forEach(({ name, roman, uid, room, color, quote, x, y, scale, art, chibi }) => {
     const row = document.createElement('article');
     row.className = 'member';
@@ -128,6 +132,7 @@
     row.innerHTML =
       `<span class="monogram" aria-hidden="true">${roman}</span>` +
       `<span class="wash"></span>` +
+      `<span class="sheen" aria-hidden="true"></span>` +
       `<img class="art" src="${art}" alt="" loading="lazy">` +
       `<button class="pick" data-member="${name}" aria-label="筛选${name}的直播语料"></button>` +
       `<div class="info">` +
@@ -136,6 +141,18 @@
       `<div class="links"><a href="https://live.bilibili.com/${room}"${external}>直播间${arrow}</a><a href="https://space.bilibili.com/${uid}"${external}>B站主页${arrow}</a></div>` +
       `</div>`;
     row.querySelector('.links').onclick = (e) => e.stopPropagation();
+    if (supportsHover) {
+      row.addEventListener('pointermove', (e) => {
+        if (prefersReducedMotion() || e.pointerType !== 'mouse') return;
+        const r = row.getBoundingClientRect();
+        row.style.setProperty('--px', (((e.clientX - r.left) / r.width - 0.5) * 10).toFixed(1) + 'px');
+        row.style.setProperty('--py', (((e.clientY - r.top) / r.height - 0.5) * 6).toFixed(1) + 'px');
+      });
+      row.addEventListener('pointerleave', () => {
+        row.style.setProperty('--px', '0px');
+        row.style.setProperty('--py', '0px');
+      });
+    }
     el('roster').append(row);
 
     el('recentFilter').insertAdjacentHTML(
@@ -468,6 +485,11 @@
     if (!panel.hidden) {
       e.preventDefault();
       closeList();
+      return;
+    }
+    if (!prefersReducedMotion()) {
+      e.preventDefault();
+      closeDialog(filters);
     }
   });
   filters.addEventListener('close', () => {
@@ -475,14 +497,87 @@
     fuzzy.checked = state.expand;
   });
 
+  // ---- Sliding Ink Indicator & Skeleton Helpers ----
+  const prevSegInk = new Map();
+  function syncSeg(container, fromRect = null) {
+    if (!container) return;
+    const ink = container.querySelector('.seg-ink');
+    const active = container.querySelector('button[aria-pressed="true"]');
+    if (!ink || !active || !active.offsetWidth) {
+      container.classList.remove('has-ink');
+      return;
+    }
+    container.classList.add('has-ink');
+    const left = active.offsetLeft;
+    const width = active.offsetWidth;
+    if (fromRect && !prefersReducedMotion() && (fromRect.left !== left || fromRect.width !== width)) {
+      ink.classList.add('no-anim');
+      ink.style.width = fromRect.width + 'px';
+      ink.style.transform = `translateX(${fromRect.left}px)`;
+      void ink.offsetWidth;
+      ink.classList.remove('no-anim');
+    } else if (!fromRect && !ink.dataset.init) {
+      ink.classList.add('no-anim');
+      ink.style.width = width + 'px';
+      ink.style.transform = `translateX(${left}px)`;
+      ink.dataset.init = '1';
+      void ink.offsetWidth;
+      ink.classList.remove('no-anim');
+      return;
+    }
+    ink.dataset.init = '1';
+    ink.style.width = width + 'px';
+    ink.style.transform = `translateX(${left}px)`;
+  }
+  function syncAllSegs() {
+    syncSeg(el('recentFilter'));
+    all('#controls .seg').forEach((seg) => syncSeg(seg));
+  }
+  window.addEventListener('resize', () => requestAnimationFrame(syncAllSegs));
+
+  function recentSkeletonHtml() {
+    return (
+      '<div class="recent-loading" aria-label="正在载入最近直播">' +
+      Array.from({ length: 4 }, () =>
+        '<div class="skel-card">' +
+        '<div style="display:flex;justify-content:space-between;gap:12px"><div class="skel" style="width:68px"></div><div class="skel" style="width:110px"></div></div>' +
+        '<div class="skel" style="width:78%;height:18px"></div>' +
+        '<div style="display:flex;gap:8px"><div class="skel" style="width:46px"></div><div class="skel" style="width:64px"></div><div class="skel" style="width:58px"></div></div>' +
+        '</div>'
+      ).join('') +
+      '</div>'
+    );
+  }
+
+  function resultsSkeletonHtml(mode) {
+    const units = mode === 0 ? 3 : 1;
+    const rows = mode === 0 ? 2 : 5;
+    return (
+      '<div class="loading-state" aria-label="正在载入字幕">' +
+      Array.from({ length: units }, () =>
+        '<div class="skel-unit">' +
+        (mode === 0
+          ? '<div class="skel-head"><div class="skel" style="width:72px"></div><div class="skel" style="width:200px"></div><div class="skel" style="width:96px;margin-left:auto"></div></div>'
+          : '') +
+        '<div class="skel-body">' +
+        Array.from({ length: rows }, (_, i) =>
+          `<div class="skel-row"><div class="skel"></div><div class="skel"></div><div class="skel" style="width:${[86, 72, 92, 66, 80][i % 5]}%"></div></div>`
+        ).join('') +
+        '</div></div>'
+      ).join('') +
+      '</div>'
+    );
+  }
+
   // ---- Homepage Recent Sessions ----
   let recentRequest = null;
+  let recentHasRendered = false;
   async function renderList() {
     const token = Symbol();
     recentRequest = token;
     const key = host || '__all__';
     if (!recentCache.has(key)) {
-      el('list').innerHTML = '<div class="recent-loading">正在载入最近直播…</div>';
+      el('list').innerHTML = recentSkeletonHtml();
       try {
         const params = new URLSearchParams({ limit: '8' });
         if (host) params.set('up_name', host);
@@ -513,8 +608,10 @@
       el('list').innerHTML = '<div class="recent-error">暂无该主播的最近直播记录。</div>';
       return;
     }
+    const shouldAnimate = recentHasRendered && !prefersReducedMotion();
+    recentHasRendered = true;
     el('list').innerHTML = recent
-      .map((s) => {
+      .map((s, idx) => {
         const color = TONES[s.up_name] || '#a7c9d3';
         const category = s.scene_type === 'group' ? '团播' : '单播';
         const tags = [];
@@ -524,7 +621,7 @@
         const dateStr = s.live_date || '';
         const dtAttr = dateStr + (s.start_hm ? 'T' + s.start_hm : '');
         return (
-          `<button class="entry" data-session="${escape(s.session_id)}" style="--tone:${color}" title="查看这场直播的全部字幕">` +
+          `<button class="entry${shouldAnimate ? ' unfurl' : ''}" data-session="${escape(s.session_id)}" style="--tone:${color};--i:${Math.min(idx, 7)}" title="查看这场直播的全部字幕">` +
           `<span class="host"><strong>${escape(s.up_name)}</strong><time datetime="${escape(dtAttr)}">${dateStr.replaceAll('-', '.')}<span>${escape(s.start_hm || '时间未录')}</span></time></span>` +
           `<span class="subject">${escape(s.session_title)}</span>` +
           `<span class="meta"><span class="category">${category}</span>${tags.map((t) => `<span>${escape(t)}</span>`).join('')}${arrow}</span>` +
@@ -532,6 +629,7 @@
         );
       })
       .join('');
+    requestAnimationFrame(() => syncSeg(el('recentFilter')));
   }
 
   // ---- Chips & Dialog Helpers ----
@@ -569,18 +667,44 @@
     el('home').scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
 
+  const dialogCloseTimers = new WeakMap();
   function show(id) {
     const d = el(id);
-    d.showModal();
+    clearTimeout(dialogCloseTimers.get(d));
+    d.classList.remove('is-closing');
+    if (!d.open) d.showModal();
     d.scrollTop = 0;
+  }
+
+  function closeDialog(d) {
+    if (!d || !d.open || d.classList.contains('is-closing')) return;
+    if (d === el('contextModal')) stopPlayback();
+    if (prefersReducedMotion()) {
+      d.close();
+      return;
+    }
+    d.classList.add('is-closing');
+    const tid = setTimeout(() => {
+      d.classList.remove('is-closing');
+      if (d.open) d.close();
+    }, 215);
+    dialogCloseTimers.set(d, tid);
   }
 
   all('dialog').forEach((d) => {
     d.addEventListener('click', (e) => {
       if (e.target !== d) return;
       const r = d.getBoundingClientRect();
-      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) d.close();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeDialog(d);
     });
+    if (d.id !== 'filters') {
+      d.addEventListener('cancel', (e) => {
+        if (!prefersReducedMotion()) {
+          e.preventDefault();
+          closeDialog(d);
+        }
+      });
+    }
   });
 
   function downloadFile(url, filename) {
@@ -611,7 +735,7 @@
     selected = [];
     session = from = to = '';
     state.expand = defaults.expand;
-    filters.close();
+    closeDialog(filters);
     toSearch();
   };
   el('options').oninput = () => el('to').setCustomValidity('');
@@ -636,7 +760,7 @@
       to: el('to').value,
       expand: fuzzy.checked,
     };
-    filters.close();
+    closeDialog(filters);
     if (enabled() && draft && draft !== session) {
       openResults({ ...state, ...next, q: query.value, part: -1, page: 1 });
       return;
@@ -653,9 +777,10 @@
     if ('host' in d) {
       host = d.host;
       all('[data-host]').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.host === host)));
+      syncSeg(el('recentFilter'));
       renderList();
     }
-    if ('close' in d) b.closest('dialog').close();
+    if ('close' in d) closeDialog(b.closest('dialog'));
     if ('about' in d) show('about');
     if (d.speaker) b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true'));
     if (d.member || 'session' in d) {
@@ -757,12 +882,13 @@
       el('stream').replaceChildren();
       topOf(y);
     }
-    if (!restore && !matchMedia('(prefers-reduced-motion:reduce)').matches) {
+    if (!restore && !prefersReducedMotion()) {
       (on ? el('report') : landing).animate(
-        [{ opacity: 0.4, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }],
-        { duration: 240, easing: 'ease-out' }
+        [{ opacity: 0, transform: 'translateY(12px)' }, { opacity: 1, transform: 'none' }],
+        { duration: 300, easing: 'cubic-bezier(.19,.78,.19,1)' }
       );
     }
+    if (!on) requestAnimationFrame(() => syncSeg(el('recentFilter')));
   }
 
   function openResults(values, trigger) {
@@ -915,7 +1041,8 @@
 
   function segment(key, label, items) {
     return (
-      `<div class="seg ${key}" role="group" aria-label="${label}">` +
+      `<div class="seg ${key}" data-seg-key="${key}" role="group" aria-label="${label}">` +
+      '<span class="seg-ink" aria-hidden="true"></span>' +
       items
         .map((v, i) => `<button data-option="${key}" data-value="${i}" aria-pressed="${state[key] === i}">${v}</button>`)
         .join('') +
@@ -938,7 +1065,7 @@
     );
   }
 
-  function renderLineHtml(it, sessionMeta, showOrigin) {
+  function renderLineHtml(it, sessionMeta, showOrigin, anim = null) {
     const sid = it.session_id || sessionMeta?.session_id || '';
     const domKey = `${sid}:${it.id}`;
     const hostUp = sessionMeta?.up_name || it.session_up_name || it.up_name || '';
@@ -973,8 +1100,11 @@
       ? `<div class="origin">${stamp({ date: it.live_date || it.pub_date, start: it.start_hm })}　·　${escape(hostUp)}${(it.session_scene_type || it.scene_type) === 'group' ? ' · 团播' : ''}　/　${titleLinkHtml(sid, it.session_title || it.title)}</div>`
       : '';
 
+    const animClass = anim ? ' unfurl' : '';
+    const animStyle = anim ? `;--u-idx:${anim.u};--l-idx:${anim.l}` : '';
+
     return (
-      `<div class="line${isMulti ? ' multi-source' : ''}${isExt ? ' muted' : ''}" data-key="${escape(domKey)}" style="--tone:${tone}">` +
+      `<div class="line${isMulti ? ' multi-source' : ''}${isExt ? ' muted' : ''}${animClass}" data-key="${escape(domKey)}" style="--tone:${tone}${animStyle}">` +
       jumpEl +
       speakerTagFromItem(it) +
       `<div class="phrase">${highlightText(it.content)}${originHtml}</div>` +
@@ -994,15 +1124,16 @@
     return moreBtn + collapseBtn;
   }
 
-  function renderGroupUnit(g) {
+  function renderGroupUnit(g, uIdx = -1) {
     const tone = TONES[g.up_name] || '#a7c9d3';
+    const animU = uIdx >= 0 ? Math.min(uIdx, 5) : -1;
     groupStateCache.set(g.session_id, { group: g, loaded: [], shown: 0 });
     return (
-      `<article class="unit" data-group="${escape(g.session_id)}" style="--tone:${tone}">` +
+      `<article class="unit${animU >= 0 ? ' unfurl' : ''}" data-group="${escape(g.session_id)}" style="--tone:${tone}${animU >= 0 ? `;--u-idx:${animU}` : ''}">` +
       `<div class="head">${hostNameHtml(g)}${titleLinkHtml(g.session_id, g.session_title)}` +
       `<time>${stamp(g)}</time><span class="number">命中 <b>${fmt(g.hit_count)}</b> 句</span>` +
       `<button data-lock="${escape(g.session_id)}">全场时间轴</button>${originalLink(g)}</div>` +
-      `<div class="lines">${(g.samples || []).map((it) => renderLineHtml(it, g, false)).join('')}</div>` +
+      `<div class="lines">${(g.samples || []).map((it, lIdx) => renderLineHtml(it, g, false, animU >= 0 ? { u: animU, l: Math.min(lIdx, 4) } : null)).join('')}</div>` +
       (g.hit_count > 3 ? `<div class="fold">${foldHtml(g.hit_count, 0)}</div>` : '') +
       `</article>`
     );
@@ -1062,6 +1193,11 @@
   }
 
   function renderControls(mode) {
+    all('#controls .seg').forEach((seg) => {
+      const k = seg.dataset.segKey;
+      const act = seg.querySelector('button[aria-pressed="true"]');
+      if (k && act && act.offsetWidth) prevSegInk.set(k, { left: act.offsetLeft, width: act.offsetWidth });
+    });
     const locked = mode === 2;
     const sorts = mode === 0 ? ['最新开播', '最早开播', '命中最多'] : ['最新', '最早'];
     if (mode === 1 && query.value.trim()) sorts.push('相关度');
@@ -1070,6 +1206,12 @@
       (locked ? '' : segment('view', '视图', ['按场次', '逐条'])) +
       segment('source', '声音来源', ['全部', '已识别主播', '无关音轨']) +
       (locked ? '<span class="chrono">按播放顺序 ↓</span>' : segment('sort', '排序', sorts));
+    requestAnimationFrame(() => {
+      all('#controls .seg').forEach((seg) => {
+        const k = seg.dataset.segKey;
+        syncSeg(seg, prevSegInk.get(k) || null);
+      });
+    });
   }
 
   function resetResults(mode) {
@@ -1087,7 +1229,7 @@
     el('record').replaceChildren();
     el('pager').replaceChildren();
     el('stream').className = mode ? 'ledger' : '';
-    el('stream').innerHTML = '<div class="loading-state">正在载入字幕…</div>';
+    el('stream').innerHTML = resultsSkeletonHtml(mode);
     renderControls(mode);
   }
 
@@ -1202,13 +1344,14 @@
       renderBack(isLocked);
       resetExport(totalLines);
 
+      const animateList = !restore && !prefersReducedMotion();
       if (!totalLines) {
         el('stream').innerHTML = renderEmptyState();
       } else if (actualMode === 0) {
-        el('stream').innerHTML = (data.groups || []).map(renderGroupUnit).join('');
+        el('stream').innerHTML = (data.groups || []).map((g, uIdx) => renderGroupUnit(g, animateList ? uIdx : -1)).join('');
       } else {
         el('stream').innerHTML = (data.items || [])
-          .map((it) => renderLineHtml(it, lockedDetail, actualMode === 1))
+          .map((it, lIdx) => renderLineHtml(it, lockedDetail, actualMode === 1, animateList ? { u: 0, l: Math.min(lIdx, 10) } : null))
           .join('');
       }
 
@@ -1304,12 +1447,19 @@
     }
 
     const actualShown = Math.min(targetShown, entry.loaded.length);
+    const animateBatch = !restoring && !prefersReducedMotion();
     if (prevShown === 0) {
-      parent.innerHTML = entry.loaded.slice(0, actualShown).map((it) => renderLineHtml(it, entry.group, false)).join('');
+      parent.innerHTML = entry.loaded
+        .slice(0, actualShown)
+        .map((it, i) => renderLineHtml(it, entry.group, false, animateBatch ? { u: 0, l: Math.min(i, 10) } : null))
+        .join('');
     } else {
       parent.insertAdjacentHTML(
         'beforeend',
-        entry.loaded.slice(prevShown, actualShown).map((it) => renderLineHtml(it, entry.group, false)).join('')
+        entry.loaded
+          .slice(prevShown, actualShown)
+          .map((it, i) => renderLineHtml(it, entry.group, false, animateBatch ? { u: 0, l: Math.min(i, 10) } : null))
+          .join('')
       );
     }
     entry.shown = actualShown;
@@ -1556,9 +1706,18 @@
     if (!c || !c.lines[i]) return;
     const l = c.lines[i];
     c.index = i;
-    cueList.querySelector('[aria-current]')?.removeAttribute('aria-current');
+    const prev = cueList.querySelector('[aria-current]');
+    if (prev) {
+      prev.removeAttribute('aria-current');
+      const prevEq = prev.querySelector('.cue-eq');
+      if (prevEq) prevEq.outerHTML = '<span>▶</span>';
+    }
     const row = cueList.querySelector(`[data-cue="${i}"]`);
-    row?.setAttribute('aria-current', 'true');
+    if (row) {
+      row.setAttribute('aria-current', 'true');
+      const playGlyph = row.querySelector('.cue-time > span');
+      if (playGlyph) playGlyph.outerHTML = '<span class="cue-eq" aria-hidden="true"><i></i><i></i><i></i></span>';
+    }
     centerCue(
       row || (c.only && cueList.querySelector(`[data-cue="${c.hits.find((n) => n > i) ?? c.hits.at(-1)}"]`)),
       smooth
@@ -1719,6 +1878,7 @@
     clearInterval(c.timer);
     const button = el('follow');
     const running = c.ready && !c.manualPaused && !c.playerPaused;
+    modal.classList.toggle('is-timer-running', running);
     button.disabled = !c.ready;
     button.setAttribute('aria-pressed', String(c.ready && c.manualPaused));
     button.textContent = !c.ready
@@ -1784,6 +1944,7 @@
   };
 
   function stopPlayback() {
+    modal.classList.remove('is-timer-running');
     if (contextAbort) { contextAbort.abort(); contextAbort = null; }
     if (!playback) return;
     clearInterval(playback.timer);
@@ -1863,12 +2024,31 @@
       });
 
       const dateRange = st.date_min && st.date_max ? `，覆盖 ${st.date_min} 至 ${st.date_max}` : '';
-      const totalSub = fmt(st.subtitles_visible ?? st.subtitles_total ?? 0);
+      const totalSubNum = Number(st.subtitles_visible ?? st.subtitles_total ?? 0);
+      const totalSub = fmt(totalSubNum);
       const members = Object.values(byUpMap);
-      const totalParts = fmt(members.length && members.every((x) => x.visible_parts != null)
+      const totalPartsNum = members.length && members.every((x) => x.visible_parts != null)
         ? members.reduce((sum, x) => sum + Number(x.visible_parts), 0)
-        : st.video_parts_ok ?? st.video_parts_total ?? 0);
+        : Number(st.video_parts_ok ?? st.video_parts_total ?? 0);
+      const totalParts = fmt(totalPartsNum);
       el('sample').textContent = `当前主库共收录 ${totalParts} 个可见分 P · ${totalSub} 条可见字幕${dateRange}。`;
+      const arch = el('archiveStats');
+      if (arch && totalSubNum > 0) {
+        arch.hidden = false;
+        arch.innerHTML = `<i aria-hidden="true"></i><b>${totalSub}</b> LINES · ${totalParts} PARTS`;
+        if (!prefersReducedMotion()) {
+          const bNode = arch.querySelector('b');
+          const fromVal = Math.max(0, Math.round(totalSubNum * 0.94));
+          const startedAt = performance.now();
+          const tickRoll = (now) => {
+            const p = Math.min(1, (now - startedAt) / 760);
+            const eased = 1 - Math.pow(1 - p, 3);
+            bNode.textContent = fmt(Math.round(fromVal + (totalSubNum - fromVal) * eased));
+            if (p < 1) requestAnimationFrame(tickRoll);
+          };
+          requestAnimationFrame(tickRoll);
+        }
+      }
     } else {
       el('sample').textContent = '实时统计暂不可用，请确认后端只读服务已启动。';
     }
