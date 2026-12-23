@@ -5,6 +5,12 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -357,6 +363,71 @@ def test_local_import_and_mocked_bvid_incremental_ingest(tmp_path: Path) -> None
     assert db.get_video("BV1MOCK000001", 2)["subtitle_status"] == "asr_empty"
 
     assert db.optimize_db()["status"] == "ok"
+
+
+def test_public_startup_requires_existing_schema(tmp_path: Path, monkeypatch) -> None:
+    import backend.app as backend
+
+    path = tmp_path / "语料 #1.db"
+    with pytest.raises(RuntimeError, match="ZJ_DB_PATH"):
+        create_app(path, enable_admin=False)
+    assert not path.exists()
+    path.touch()
+    with pytest.raises(RuntimeError, match="缺少核心表") as exc:
+        create_app(path, enable_admin=False)
+    for table in ("videos", "subtitles", "subtitles_fts", "live_sessions", "session_video_segments"):
+        assert table in str(exc.value)
+    assert path.stat().st_size == 0
+
+    create_app(path, enable_admin=True)
+    monkeypatch.setattr(CorpusDB, "init_db", lambda self: pytest.fail("公网启动不得初始化或迁移数据库"))
+    monkeypatch.setattr(CorpusDB, "connect", lambda self: pytest.fail("公网不得使用可写连接"))
+    read_connection = backend.read_connection
+    checked = []
+
+    def check_read_only(db_path):
+        conn = read_connection(db_path)
+        assert conn.execute("PRAGMA query_only").fetchone()[0] == 1
+        checked.append(db_path)
+        return conn
+
+    monkeypatch.setattr(backend, "read_connection", check_read_only)
+    app = create_app(path, enable_admin=False)
+    assert checked == [path]
+    assert TestClient(app).get("/api/v1/stats").status_code == 200
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("DROP TABLE subtitles_fts")
+    with pytest.raises(RuntimeError, match="subtitles_fts"):
+        create_app(path, enable_admin=False)
+
+
+def test_backend_module_lazy_uvicorn_entries(tmp_path: Path) -> None:
+    # 新进程避免 pytest 收集阶段的模块缓存掩盖导入副作用。
+    subprocess.run(
+        [sys.executable, "-c", """
+import os
+from pathlib import Path
+from uvicorn.importer import import_from_string
+from fastapi.testclient import TestClient
+import backend.app as module
+from backend.app import create_app
+
+path = Path(os.environ['ZJ_DB_PATH'])
+names = {'public_app', 'local_app', 'app'}
+assert not (names & vars(module).keys()) and not path.exists()
+local = import_from_string('backend.app:local_app')
+assert path.is_file() and local is module.local_app
+assert names & vars(module).keys() == {'local_app'}
+assert TestClient(local).get('/debug').status_code == 200
+for name in ('public_app', 'app'):
+    public = import_from_string('backend.app:' + name)
+    assert public is getattr(module, name)
+    assert TestClient(public).get('/debug').status_code == 404
+"""],
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "ZJ_DB_PATH": str(tmp_path / "lazy.db"), "ZJ_ENABLE_ADMIN": "0"},
+        check=True,
+    )
 
 
 def test_fastapi_endpoints_public_and_admin_separation(tmp_path: Path) -> None:
@@ -4056,9 +4127,18 @@ def test_public_frontend_search_contract():
     assert "restoreGroups(" in js and "restorePosition(" in js and "resultPosition(" in js
     assert "Math.min(200," in js and "anchorSessionId" in js and "anchorTop" in js
     # Round 3 contracts: R3-01 error fallback, R3-02 hits_desc export, R3-03 selected part hover contrast
-    assert "改用最新排序" in js and "'hits_desc'][state.sort]" in js
+    assert "改用最新排序" in js and "['date_desc', 'date_asc', 'hits_desc']" in js
+    assert "buildCommonParams({ actualMode: lastActual, partObj })" in js
     assert ".parts button[aria-pressed=false]:hover" in css
     assert ",.parts button:hover" not in css
+    assert all(f'id="{key}"' in html for key in ("shareSearch", "copyLine", "lineNotice", "titleMatches"))
+    assert html.count("data-example") == 3 and "#dock .finder-notes{display:none}" in css
+    assert "全列表导出" not in html
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="前端行为测试需要 Node.js")
+def test_public_frontend_behavior():
+    subprocess.run(["node", str(Path(__file__).with_name("frontend_behavior.cjs"))], check=True, timeout=30)
 
 
 def test_public_search_index_two_layers_overlap_hidden_and_invalidation(public_search_db, monkeypatch):

@@ -13,7 +13,7 @@
 
 ## 对接后端只读 API 契约（`backend/routers/public.py`）
 
-云端部署后端时，使用只读实例启动：
+云端部署后端时，设置 `ZJ_ENABLE_ADMIN=0` 并用只读实例启动。请先核对 `ZJ_DB_PATH` 指向已有 SQLite 文件。启动时会以 `mode=ro` 和 `PRAGMA query_only=ON` 检查视频、字幕、全文索引与场次映射五张核心表，缺文件或缺表会停止启动。本地可用 `.\.venv\Scripts\python.exe run.py serve --public-only` 验证。
 
 ```bash
 uvicorn backend.app:public_app --host 0.0.0.0 --port 8000
@@ -28,7 +28,7 @@ uvicorn backend.app:public_app --host 0.0.0.0 --port 8000
 | `GET` | `/api/v1/announcements` | 读取实时站点公告与更新动态 |
 | `GET` | `/api/v1/stats` | 展示全库语料规模统计与各成员实时回放字幕条数 |
 | `GET` | `/api/v1/sessions` | 获取首页「最近直播」卡片列表（支持按主播筛选） |
-| `GET` | `/api/v1/sessions/catalog` | 获取全量可见场次轻量目录（供筛选弹窗 0ms 本地联想） |
+| `GET` | `/api/v1/sessions/catalog` | 获取全量可见场次轻量目录，筛选联想与主搜索标题匹配复用同一份浏览器缓存 |
 | `GET` | `/api/v1/sessions/{session_id}` | 获取单场直播元信息与可读分段列表（`P1/P2` 或 `17点场/19点场`） |
 | `GET` | `/api/v1/search/grouped` | 默认「按场次聚合」检索（每场返回跨时段代表性命中样例，抽样按 `(bvid, page)` 索引直查） |
 | `GET` | `/api/v1/search` | 逐条检索、展开场次命中与全场时间轴，支持 `session_id` 与 `bvid`、`part_page` 组合限定分段 |
@@ -39,6 +39,10 @@ uvicorn backend.app:public_app --host 0.0.0.0 --port 8000
 
 ## 检索与交互约定
 
+- **首页与标题匹配**　首页搜索框下方的「四喜丸子」「家宝男」「迪迦奥特曼」可一键试搜。未锁定单场时，关键词按空白分词，在本地场次目录中同时匹配标题、日期、主播名和团播标记，沿用成员与开播日期筛选。字幕零命中也可看到匹配场次，默认展示前 5 场，其余可展开。点标题卡片会清空关键词并进入整场时间轴。
+- **分享搜索**　结果页链接以 `#results` 结尾，省略默认值。关键词 `q`、逗号分隔成员 `up`、开播日期 `from` / `to`、场次 `session`、从 0 开始的场次分段索引 `part`、逐条视图 `view=flat`、声音来源 `source=host_verified|external`、排序 `sort=date_asc|hits_desc|relevance`、关闭扩展 `fuzzy=0`、页码 `page>1` 可从地址栏还原。站内返回额外保留历史快照中的展开状态与视口位置，回首页清除检索参数。
+- **复制这句**　复制 `?session=<sid>&bvid=<bv>&p=<page>&t=<sec>&line=<id>#results`、标题、分 P、时间戳、发言人、台词和可用的 B 站原片链接。`p` 是从 1 开始的原视频分 P 号。`pinIndex` 只随打开、点选和上一条 / 下一条改变，自动计时仅更新高亮。新窗口按 ID 打开上下文，重分句后按秒数就近定位并提示。隐藏或已失效分 P 会显示不可用提示。浏览器禁止自动复制时可手动复制选中的文本。
+- **CSV 范围**　输入关键词或锁定单场且有命中时，按钮显示「导出全部 N 条 (CSV)」或「导出前 2,000 条 (CSV)」。按当前排序从第一条开始，悬停可查总数。可在项目根目录执行 `node tests/frontend_behavior.cjs` 验证上述交互。
 - **开播日与场次**　逐条、聚合、展开和 CSV 共用分 P 元数据。日期按 `COALESCE(NULLIF(ls.live_date, ''), v.pub_date)`，成员与团播分类优先用场次的 `up_name` 和 `scene_type`。跨 BV 同场只计一次，同 BV 多场分开计数。未映射分 P 按 BV 回退。首页成员数取 `by_up[].visible_lines`。
 - **检索范围与只读内存索引**　单场、单 BV 或至多 32 个分 P 时，按分 P 的字幕 ID 范围检索并复核归属。宽范围低频词（≤ 10,000 条）直接复用命中明细；高频词利用 FastAPI `lifespan` 后台分层预热的进程级只读索引（`search_index.py`：第一层分 P 范围 + 第二层 64 KiB 分块 1-byte 声音与可见性索引，长存活只读监视连接按 `PRAGMA data_version` 自动热失效与回退），仅扫描 `subtitles_fts`（含 `bm25` 相关度有界堆排序）做双指针归并，彻底消除全库高频词随机回表；只读回表仅针对当前页所需分 P。CSV 导出支持 `date_desc / date_asc / relevance / hits_desc`（按「命中最多」导出严格按页面场次顺序、场内按时间顺序截取前 2,000 条）。
 - **成员**　成员按回放归属筛选（含该主播直播间团播）。单选「团播」只看团播，多选取并集。四位成员与团播五项全选时，提交与历史恢复均归一为 `selected = []`，不发送 `up_name`。

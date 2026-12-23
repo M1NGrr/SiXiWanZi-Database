@@ -75,7 +75,15 @@
      <button class="filter" type="button" id="filterButton" aria-label="筛选" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg>筛选</button>
      <button class="go" type="submit" aria-label="搜索"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></button>
     </div>
-    <div id="chips" class="tags" aria-live="polite"></div>
+    <div class="finder-notes">
+     <div class="examples">
+      <span>搜台词，听原片</span>
+      <button type="button" data-example>四喜丸子</button>
+      <button type="button" data-example>家宝男</button>
+      <button type="button" data-example>迪迦奥特曼</button>
+     </div>
+     <div id="chips" class="tags" aria-live="polite"></div>
+    </div>
    </form>
   </div>
   <div class="imprint"><span class="caption">SIXIWANZI ARCHIVE</span><a class="cue" href="#members" aria-label="向下浏览主播">SCROLL</a><span id="archiveStats" class="imprint-live" hidden></span></div>
@@ -98,7 +106,7 @@
 <section id="results" hidden aria-label="检索结果">
  <header id="dock">
   <div class="sheet">
-   <a id="returnHome" href="#home"><img src="images/logo.webp" alt="四禧丸子"><span>← 首页</span></a>
+   <a id="returnHome" href="./"><img src="images/logo.webp" alt="四禧丸子"><span>← 首页</span></a>
    <div id="searchSlot"></div>
    <div id="modeSlot"></div>
   </div>
@@ -106,13 +114,15 @@
  <main class="sheet" id="report">
   <div id="stat" role="status"></div>
   <div id="selectedFilters">
+   <button id="shareSearch" type="button" aria-live="polite">分享搜索</button>
    <button id="exportCsv" type="button" hidden>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
-    <span aria-live="polite">全列表导出 (CSV)</span>
+    <span aria-live="polite">导出字幕 (CSV)</span>
    </button>
   </div>
   <div id="record"></div>
   <div id="controls"></div>
+  <section id="titleMatches" aria-label="标题匹配" hidden></section>
   <div id="stream"></div>
   <nav id="pager" aria-label="分页"></nav>
  </main>
@@ -156,8 +166,12 @@
      <button id="follow" type="button" aria-pressed="false" aria-describedby="syncHelp" disabled>字幕计时未启用</button>
      <output id="syncTime" aria-live="off"></output>
     </div>
-    <div class="clip-links"><a id="watchCurrent" target="_blank" rel="noopener noreferrer">跳转B站 ↗</a></div>
+    <div class="clip-links">
+     <button id="copyLine" type="button" aria-live="polite" disabled>复制这句</button>
+     <a id="watchCurrent" target="_blank" rel="noopener noreferrer">跳转B站 ↗</a>
+    </div>
    </div>
+   <div id="lineNotice" role="status"></div>
    <p class="sync-help" id="syncHelp">字幕时间为估算值。B 站嵌入播放器无法同步暂停状态，暂停视频时请点此暂停字幕计时，点击任意台词可重新校准。</p>
    <div id="playStatus" role="status"></div>
    <div class="reading"><div id="nowMeta"></div><p id="nowText"></p></div>
@@ -196,11 +210,11 @@
 <dialog id="guide" aria-labelledby="guideTitle">
  <div class="cap"><h3 id="guideTitle">使用说明</h3><button data-close aria-label="关闭">×</button></div>
  <ol>
-  <li><h4>搜台词与热梗</h4><p>输入关键词后回车，空格分隔的多个词需在同一条字幕中出现。结果默认按直播场次聚合，可一键切换到「逐条」浏览。</p></li>
+  <li><h4>搜台词与热梗</h4><p>输入关键词后回车，空格分隔的多个词需在同一条字幕中出现。结果默认按直播场次聚合，也可切换到「逐条」。点「标题匹配」中的场次可直接阅读整场字幕。</p></li>
   <li><h4>多维筛选与同音扩展</h4><p>按回放归属选择成员，含该主播直播间团播。日期按开播日筛选。输入场次标题或日期可实时联想。默认开启同音词与别称扩展，触发后可在结果页点「仅搜原词」。</p></li>
   <li><h4>声音来源</h4><p>「全部」保留所有可见字幕。「已识别主播」含混音，排除无关音轨与未识别片段。「无关音轨」只看外部声音。</p></li>
   <li><h4>视频对照与空降 B 站</h4><p>点「在上下文中查看」可对照本分 P 的字幕和视频，「仅匹配」同步沿用当前的多词检索与声音来源筛选。暂停视频时请同时点「暂停字幕计时」，恢复播放后点「继续字幕计时」。点击台词可重新校准，点「跳转B站」直达对应分 P 和时间点。</p></li>
-  <li><h4>全场阅读与一键导出</h4><p>点直播标题或「全场时间轴」，按分 P 顺序阅读整场字幕，随时可点「返回」回到原检索位置。输入关键词或选定单场后，点「全列表导出」可下载最多 2,000 条字幕，CSV 表格含场次、直播时间、时间戳与 B 站链接。</p></li>
+  <li><h4>分享与导出</h4><p>点「分享搜索」复制当前结果或时间轴链接。「复制这句」分享打开上下文时的台词或最后手动选中的一句，自动播放不会改变选择。输入关键词或选定单场后，可按当前排序导出最多 2,000 条字幕，CSV 含场次、直播时间、时间戳与 B 站链接。</p></li>
  </ol>
  <aside class="accuracy" aria-labelledby="accuracyTitle">
   <h4 id="accuracyTitle">关于数据准确度的声明</h4>

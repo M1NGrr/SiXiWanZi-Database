@@ -781,6 +781,7 @@
     }
     if ('close' in d) closeDialog(b.closest('dialog'));
     if ('about' in d) show('about');
+    if ('example' in d) openResults({ ...snapshot(), q: b.textContent.trim() });
     if (d.speaker) b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true'));
     if (d.member || 'session' in d) {
       openResults({
@@ -824,8 +825,74 @@
 
   const topOf = (y) => window.scrollTo({ top: y || 0, behavior: 'instant' });
   const enabled = () => !results.hidden;
-  const cleanURL = location.href.split('#')[0];
+  const cleanURL = location.href.split(/[?#]/)[0];
+  const sourceParamMap = ['all', 'host_verified', 'external'];
+  const sortOptions = [
+    ['date_desc', 'date_asc', 'hits_desc'],
+    ['date_desc', 'date_asc', 'relevance'],
+  ];
   history.scrollRestoration = 'manual';
+
+  function resultURL(values, clip = null) {
+    const url = new URL(cleanURL);
+    const p = url.searchParams;
+    const names = normalizeSelection(values.selected || []);
+    if (values.q?.trim()) p.set('q', values.q.trim());
+    if (names.length) p.set('up', names.join(','));
+    for (const key of ['from', 'to', 'session']) {
+      if (values[key]) p.set(key, values[key]);
+    }
+    if (values.session && values.part >= 0) p.set('part', values.part);
+    if (values.view === 1) p.set('view', 'flat');
+    if (values.source) p.set('source', sourceParamMap[values.source]);
+    if (values.sort) p.set('sort', sortOptions[values.view][values.sort]);
+    if (values.expand === false) p.set('fuzzy', '0');
+    if (values.page > 1) p.set('page', values.page);
+    if (clip) {
+      p.set('bvid', clip.bvid);
+      p.set('p', clip.page);
+      if (clip.start_sec != null) p.set('t', clip.start_sec);
+      if (clip.id != null) p.set('line', clip.id);
+    }
+    url.hash = 'results';
+    return url.href;
+  }
+
+  function readLocation() {
+    const p = new URLSearchParams(location.search);
+    const integer = (key, fallback) => {
+      const raw = p.get(key);
+      return /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : fallback;
+    };
+    const date = (key) => {
+      const value = p.get(key);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return '';
+      const time = Date.parse(value);
+      return Number.isFinite(time) && new Date(time).toISOString().startsWith(value) ? value : '';
+    };
+    const view = Number(p.get('view') === 'flat');
+    const sid = p.get('session')?.trim() || '';
+    const values = {
+      q: p.get('q')?.trim() || '',
+      selected: normalizeSelection((p.get('up') || '').split(',').map((n) => n.trim())
+        .filter((n) => n === '团播' || Object.hasOwn(TONES, n))),
+      from: date('from'), to: date('to'), session: sid,
+      part: sid ? integer('part', -1) : -1, view,
+      source: Math.max(0, sourceParamMap.indexOf(p.get('source'))),
+      sort: Math.max(0, sortOptions[view].indexOf(p.get('sort'))),
+      expand: p.get('fuzzy') !== '0', page: integer('page', 1) || 1,
+    };
+    const bvid = p.get('bvid')?.trim();
+    const page = integer('p', 0);
+    const id = integer('line', null);
+    const t = Number(p.get('t'));
+    const start_sec = p.get('t')?.trim() && Number.isFinite(t) && t >= 0 ? t : null;
+    const clip = bvid && page && (id != null || start_sec != null)
+      ? { bvid, page, id, start_sec } : null;
+    const on = location.hash === '#results' || clip ||
+      ['q', 'up', 'from', 'to', 'session', 'view', 'source', 'sort', 'fuzzy', 'page'].some((key) => p.has(key));
+    return on ? { values, clip } : null;
+  }
 
   function resultPosition(trigger) {
     const expanded = Object.fromEntries([...groupStateCache]
@@ -835,7 +902,8 @@
     const line = unit ? null : trigger?.closest('.line');
     const anchor = unit?.querySelector('.head') || line;
     return {
-      expanded, anchorSessionId: unit?.dataset.group, anchorLineKey: line?.dataset.key,
+      expanded, titlesOpen: Boolean(el('titleMatches').querySelector('details')?.open),
+      anchorSessionId: unit?.dataset.group, anchorLineKey: line?.dataset.key,
       anchorTop: anchor?.getBoundingClientRect().top,
     };
   }
@@ -844,14 +912,14 @@
     if (enabled()) {
       const values = { ...state, ...snapshot() };
       if (restore && lastAppliedQuery) values.q = lastAppliedQuery.q;
-      history.replaceState({ homeState, state: values, y, restore }, '', cleanURL + '#results');
+      history.replaceState({ homeState, state: values, y, restore }, '', resultURL(values));
     } else {
       homeState = { ...snapshot(), y };
-      history.replaceState({ homeState }, '', location.href);
+      history.replaceState({ homeState }, '', cleanURL);
     }
   }
 
-  function switchPage(on, values, y, restore = null) {
+  function switchPage(on, values, y, restore = null, clip = null) {
     clearTimeout(timer);
     timer = undefined;
     all('dialog[open]').forEach((d) => d.close());
@@ -872,12 +940,12 @@
       el('searchSlot').append(finder);
       el('modeSlot').append(mastActions);
       el('selectedFilters').prepend(chips);
-      calculate(y, restore);
+      calculate(y, restore, clip);
     } else {
       if (activeAbort) { activeAbort.abort(); activeAbort = null; }
       landing.querySelector('.frame').append(finder);
       landing.querySelector('.mast').append(mastActions);
-      finder.append(chips);
+      finder.querySelector('.finder-notes').append(chips);
       el('stream').replaceChildren();
       topOf(y);
     }
@@ -894,7 +962,7 @@
     save(scrollY, enabled() ? resultPosition(trigger) : null);
     const back = enabled() ? { q: lastAppliedQuery?.q ?? query.value.trim() } : null;
     const next = { ...defaults, ...values, page: 1, part: -1, back };
-    history.pushState({ homeState, state: next, y: 0 }, '', cleanURL + '#results');
+    history.pushState({ homeState, state: next, y: 0 }, '', resultURL(next));
     switchPage(true, next, 0);
     save(0);
   }
@@ -902,7 +970,7 @@
   function goHome(e) {
     e.preventDefault();
     save(scrollY, resultPosition());
-    history.pushState({ homeState }, '', cleanURL + '#home');
+    history.pushState({ homeState }, '', cleanURL);
     switchPage(false, homeState, homeState.y);
   }
   el('returnHome').onclick = goHome;
@@ -912,12 +980,19 @@
       topOf(0);
     }
   };
-  window.addEventListener('popstate', (e) => {
-    const h = e.state;
+  function restoreLocation(h) {
     if (h?.homeState) homeState = h.homeState;
-    if (h?.state && location.hash === '#results') switchPage(true, h.state, h.y, h.restore);
-    else if (enabled()) switchPage(false, homeState, homeState.y);
-  });
+    const route = readLocation();
+    if (!route) {
+      if (enabled()) switchPage(false, homeState, homeState.y);
+      return;
+    }
+    // 站内返航优先使用历史快照。新标签页没有快照，直接按地址栏恢复。
+    const values = h?.state || { ...route.values, direct: true };
+    history.replaceState({ ...h, homeState, state: values }, '', resultURL(values, route.clip));
+    switchPage(true, values, h?.y || 0, h?.restore, route.clip);
+  }
+  window.addEventListener('popstate', (e) => restoreLocation(e.state));
 
   finder.onsubmit = (e) => {
     e.preventDefault();
@@ -988,8 +1063,6 @@
   }
 
   // ---- Core Query Builder & Fetchers ----
-  const sourceParamMap = ['all', 'host_verified', 'external'];
-
   function buildCommonParams({ includeSort = true, actualMode = 0, partObj = null } = {}) {
     const params = new URLSearchParams();
     const q = query.value.trim();
@@ -1007,13 +1080,7 @@
     if (src !== 'all') params.set('speaker_source', src);
     params.set('fuzzy', state.expand ? 'true' : 'false');
     if (includeSort) {
-      if (actualMode === 0) {
-        params.set('sort', ['date_desc', 'date_asc', 'hits_desc'][state.sort] || 'date_desc');
-      } else if (actualMode === 1) {
-        params.set('sort', ['date_desc', 'date_asc', 'relevance'][state.sort] || 'date_desc');
-      } else {
-        params.set('sort', 'date_asc');
-      }
+      params.set('sort', actualMode === 2 ? 'date_asc' : sortOptions[actualMode][state.sort]);
     }
     return params;
   }
@@ -1174,6 +1241,36 @@
     );
   }
 
+  function renderTitleMatches(q, restore) {
+    const words = [...new Set(q.toLowerCase().split(/\s+/))];
+    const matches = matchCatalog(words).filter((s) =>
+      (!from || s.date >= from) && (!to || s.date <= to) &&
+      (!selected.length || selected.includes(s.name) ||
+        (selected.includes('团播') && s.scene_type === 'group')));
+    if (!matches.length) return;
+    const strip = el('titleMatches');
+    const row = (s) =>
+      `<button type="button" data-lock="${escape(s.id)}" title="${escape(s.title)}" style="--tone:${TONES[s.name] || '#a7c9d3'}">` +
+      `<span>${escape(s.date)} · ${escape(s.name)}${s.scene_type === 'group' ? ' · 团播' : ''}</span>` +
+      `<strong>${escape(s.title)}</strong>${arrow}</button>`;
+    strip.innerHTML = '<h3>标题匹配</h3>' + matches.slice(0, 5).map(row).join('') +
+      (matches.length > 5
+        ? `<details${restore?.titlesOpen ? ' open' : ''}><summary>其余 ${fmt(matches.length - 5)} 场</summary></details>`
+        : '');
+    const more = strip.querySelector('details');
+    if (more) {
+      const fill = () => {
+        if (!more.open || more.querySelector('button')) return;
+        more.insertAdjacentHTML('beforeend', matches.slice(5).map(row).join(''));
+      };
+      more.ontoggle = fill;
+      fill();
+    }
+    strip.hidden = false;
+    el('stat').querySelector('.totals').insertAdjacentHTML('beforeend',
+      `<span class="title-count">· 标题匹配 ${fmt(matches.length)} 场</span>`);
+  }
+
   function renderBack(isLocked) {
     if (isLocked) {
       const back = document.createElement('button');
@@ -1183,7 +1280,8 @@
         : state.back.q
           ? `← 返回「${state.back.q}」的检索结果`
           : '← 返回上一个检索结果';
-      back.onclick = () => {
+      back.onclick = (e) => {
+        if (!state.back && state.direct) return goHome(e);
         save();
         history.back();
       };
@@ -1223,6 +1321,9 @@
     partSubtitlesCache.clear();
     if (mode !== 2 || !sessionDetailCache.has(session)) sessionDetailCache.clear();
     resetExport(0);
+    resetCopy(shareSearch);
+    el('titleMatches').hidden = true;
+    el('titleMatches').replaceChildren();
     el('stat').innerHTML = '<div class="totals" role="status">正在检索…</div>';
     renderBack(mode === 2);
     el('record').replaceChildren();
@@ -1252,7 +1353,7 @@
       : y);
   }
 
-  async function calculate(restoreY = 0, restore = null) {
+  async function calculate(restoreY = 0, restore = null, clip = null) {
     if (activeAbort) activeAbort.abort();
     const ctrl = new AbortController();
     activeAbort = ctrl;
@@ -1278,6 +1379,7 @@
     if (chips.children.length) chips.insertAdjacentHTML('beforeend', '<button type="button" data-reset>重置</button>');
 
     resetResults(actualMode);
+    const titles = !isLocked && q ? ensureCatalog() : null;
 
     try {
       let lockedDetail = null;
@@ -1331,7 +1433,10 @@
       const totalPages = Math.max(1, Number(data.pagination?.total_pages || 1));
       lastCount = totalLines;
       lastPages = totalPages;
-      state.page = Math.min(Math.max(1, state.page), totalPages);
+      if (state.page > totalPages) {
+        state.page = totalPages;
+        if (totalLines) return calculate(restoreY, restore, clip);
+      }
 
       el('stat').innerHTML =
         `<div><span class="caption">${isLocked ? 'TRANSCRIPT' : 'SEARCH RESULTS'}</span>` +
@@ -1342,6 +1447,15 @@
 
       renderBack(isLocked);
       resetExport(totalLines);
+      if (titles) {
+        // 刷新后目录可能还在下载。返航时先补齐卡片高度，再按锚点滚动。
+        if (restore && !catalogLoaded) await titles;
+        if (signal.aborted) return;
+        if (catalogLoaded) renderTitleMatches(q, restore);
+        else titles.then(() => {
+          if (!signal.aborted) renderTitleMatches(q, restore);
+        });
+      }
 
       const animateList = !restore && !prefersReducedMotion();
       if (!totalLines) {
@@ -1378,6 +1492,13 @@
           '</div>';
     } finally {
       interaction.abort();
+      if (!signal.aborted) {
+        // 规范化越界页码、失效分段和排序，同时保留返航锚点。
+        const values = { ...state, ...snapshot() };
+        const url = resultURL(values, clip);
+        if (location.href !== url) history.replaceState({ ...history.state, state: values }, '', url);
+        if (clip) openLinkedClip(clip);
+      }
     }
   }
 
@@ -1466,10 +1587,54 @@
     if (!restoring) save(scrollY, resultPosition(box));
   }
 
-  // ---- Full List CSV Export (Streaming Backend Endpoint) ----
+  // ---- Sharing ----
+  const copyTimers = new WeakMap();
+  function resetCopy(button) {
+    clearTimeout(copyTimers.get(button));
+    if (button.dataset.label) button.textContent = button.dataset.label;
+    button.parentElement.querySelector('.manual-copy')?.remove();
+  }
+
+  async function copyText(button, text, feedback) {
+    const parent = button.parentElement;
+    parent.querySelector('.manual-copy')?.remove();
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // 非 HTTPS 或浏览器拒绝权限时，在当前弹窗内提供可手动复制的文本。
+      const field = document.createElement('textarea');
+      field.className = 'manual-copy';
+      field.readOnly = true;
+      field.value = text;
+      field.setAttribute('aria-label', '请手动复制选中的内容');
+      parent.append(field);
+      field.focus({ preventScroll: true });
+      field.select();
+      let copied = false;
+      try { copied = document.execCommand('copy'); } catch {}
+      if (copied) {
+        field.remove();
+        button.focus({ preventScroll: true });
+      } else {
+        feedback = '请手动复制';
+      }
+    }
+    button.dataset.label ||= button.textContent;
+    clearTimeout(copyTimers.get(button));
+    button.textContent = feedback;
+    copyTimers.set(button, setTimeout(() => { button.textContent = button.dataset.label; }, 1800));
+  }
+
+  const shareSearch = el('shareSearch');
+  shareSearch.onclick = () => {
+    if (timer) refresh();
+    return copyText(shareSearch, resultURL({ ...state, ...snapshot() }), '已复制链接');
+  };
+
+  // ---- CSV Export (Streaming Backend Endpoint) ----
   const exportButton = el('exportCsv');
   const exportLabel = exportButton.querySelector('span');
-  const exportTitle = exportLabel.textContent;
+  const exportLimit = 2000;
   let feedbackTimer;
 
   function resetExport(count = lastCount) {
@@ -1477,7 +1642,9 @@
     exportButton.disabled = false;
     const canExport = Boolean(count) && (Boolean(query.value.trim()) || Boolean(session));
     exportButton.hidden = !canExport;
-    exportLabel.textContent = exportTitle;
+    const range = count > exportLimit ? `前 ${fmt(exportLimit)} 条` : `全部 ${fmt(count)} 条`;
+    exportLabel.textContent = `导出${range} (CSV)`;
+    exportButton.title = `按当前排序导出${range}，总计 ${fmt(count)} 条`;
   }
 
   exportButton.onclick = async () => {
@@ -1490,18 +1657,7 @@
         session && state.part >= 0 && lastLockedDetail?.parts?.[state.part]
           ? lastLockedDetail.parts[state.part]
           : null;
-      const params = buildCommonParams({
-        includeSort: false,
-        actualMode: lastActual,
-        partObj,
-      });
-      const sortVal =
-        lastActual === 2
-          ? 'date_asc'
-          : lastActual === 1
-            ? ['date_desc', 'date_asc', 'relevance'][state.sort] || 'date_desc'
-            : ['date_desc', 'date_asc', 'hits_desc'][state.sort] || 'date_desc';
-      params.set('sort', sortVal);
+      const params = buildCommonParams({ actualMode: lastActual, partObj });
       const label = query.value.trim() || lastLockedDetail?.session_title || selected.join('_') || '全部';
       params.set('label', label.slice(0, 48));
 
@@ -1547,17 +1703,48 @@
   const cueList = el('cueList');
   const player = el('playerBox');
   const playerOrigin = 'https://player.bilibili.com';
+  const copyLine = el('copyLine');
   let playback = null;
   let contextAbort = null;
 
-  async function openContextModal(btn) {
-    const row = btn.closest('.line');
-    const info = row ? renderedLineCache.get(row.dataset.key) : null;
-    if (!info || !lastAppliedQuery) return;
-    const { q, expand, source } = lastAppliedQuery;
+  copyLine.onclick = () => {
+    const c = playback;
+    if (!c) return;
+    const line = c.lines[c.pinIndex];
+    const url = resultURL({ session: c.sid }, {
+      bvid: c.bv, page: c.p, start_sec: line.start_sec, id: line.id,
+    });
+    const part = el('contextPart').textContent;
+    const label = part === 'P' + c.p ? part : `${part}（P${c.p}）`;
+    const text = [
+      url,
+      `${el('contextTitle').textContent} · ${label} · ${formatHmsInt(line.start_sec)}`,
+      `${speakerLabelFromItem(line)}：${line.content}`,
+      c.playable ? `B 站原片 ${videoUrl(c.bv, c.p, line.start_sec)}` : '',
+    ].filter(Boolean).join('\n');
+    return copyText(copyLine, text, '已复制这句');
+  };
+
+  function openLinkedClip(clip) {
+    modal.dataset.clipURL = location.href;
+    const detail = lastLockedDetail;
+    const part = detail?.parts?.find((p) => p.bvid === clip.bvid && Number(p.page) === clip.page);
+    // 即使旧场次已失效，也要直接请求原分 P，以便恢复字幕或明确提示 404。
+    openContextModal({
+      ...detail, ...clip, session_id: session, part_label: part?.label,
+      is_external_playable: part?.is_external_playable !== false && !clip.bvid.startsWith('OSS_'),
+    });
+  }
+
+  async function openContextModal(info) {
+    const { q, expand, source } = lastAppliedQuery || { q: '', expand: true, source: 'all' };
     const highlight = lastHighlightRegex;
 
     stopPlayback();
+    copyLine.disabled = true;
+    resetCopy(copyLine);
+    copyLine.removeAttribute('title');
+    el('lineNotice').textContent = '';
     el('watchCurrent').hidden = true;
     el('watchCurrent').removeAttribute('href');
     el('syncTime').textContent = '';
@@ -1593,6 +1780,11 @@
           apiUrl(`/api/v1/videos/${encodeURIComponent(info.bvid)}/subtitles?${params}`),
           { signal: ctrl.signal }
         );
+        if (ctrl.signal.aborted || !modal.open) return;
+        if (res.status === 404) {
+          cueList.innerHTML = '<div class="cue-loading" role="alert">原字幕片段可能已换源或暂不可用。</div>';
+          return;
+        }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         payload = await res.json();
         if (ctrl.signal.aborted) return;
@@ -1601,6 +1793,11 @@
       if (ctrl.signal.aborted || !modal.open) return;
 
       const items = payload.items || [];
+      if (!info.session_title && payload.video) {
+        el('contextTitle').textContent = payload.video.title || info.bvid;
+        el('contextHost').innerHTML = hostNameHtml(payload.video);
+        el('contextDate').textContent = stamp({ date: payload.video.pub_date });
+      }
       const filtered = Boolean(q) || source !== 'all';
       const matched = new Set(payload.matched_ids);
       const hits = [];
@@ -1631,6 +1828,11 @@
 
       let targetIdx = lines.findIndex((x) => x.id === info.id);
       if (targetIdx < 0) {
+        if (info.start_sec == null) {
+          cueList.innerHTML = '<div class="cue-loading" role="alert">原字幕片段可能已换源或暂不可用。</div>';
+          return;
+        }
+        if (info.id != null) el('lineNotice').textContent = '原句已变更，已定位到时间最接近的台词。';
         targetIdx = 0;
         let bestDist = Infinity;
         lines.forEach((x, idx) => {
@@ -1647,6 +1849,7 @@
 
       playback = {
         lines,
+        sid: info.session_id,
         bv: info.bvid,
         p: info.page,
         duration,
@@ -1654,12 +1857,14 @@
         hits,
         highlight,
         index: targetIdx,
+        pinIndex: targetIdx,
         only: false,
         manualPaused: false,
         awaitingStart: false,
         playerPaused: false,
       };
       el('watchCurrent').hidden = !playable;
+      copyLine.disabled = false;
       drawCues(false);
       seekCue(targetIdx);
     } catch (err) {
@@ -1746,6 +1951,10 @@
   function seekCue(i) {
     const c = playback;
     if (!c || !c.lines[i]) return;
+    // 只有打开、点选台词和上一条/下一条会走这里，计时器仅更新 index。
+    c.pinIndex = i;
+    copyLine.title = '复制 ' + formatHmsInt(c.lines[i].start_sec) + ' 选中的台词和链接';
+    resetCopy(copyLine);
     const t = c.lines[i].start_sec;
     const touch = isTouchPlayback();
     unloadPlayer();
@@ -1957,7 +2166,14 @@
     if (playback && modal.open) centerCue(cueList.querySelector('[aria-current]'), false);
   }).observe(cueList);
 
-  modal.addEventListener('close', () => { if (!modal.open) stopPlayback(); });
+  modal.addEventListener('close', () => {
+    if (modal.open) return;
+    stopPlayback();
+    if (modal.dataset.clipURL === location.href && history.state?.state) {
+      history.replaceState(history.state, '', resultURL(history.state.state));
+    }
+    delete modal.dataset.clipURL;
+  });
   modal.addEventListener('cancel', stopPlayback);
   modal.addEventListener('click', (e) => { if (e.target.closest('[data-close]') || !modal.open) stopPlayback(); });
   window.addEventListener('pagehide', () => { if (modal.open) modal.close(); stopPlayback(); });
@@ -1989,7 +2205,8 @@
       fuzzy.checked = false;
       refresh();
     } else if ('context' in d) {
-      openContextModal(b);
+      const info = renderedLineCache.get(b.closest('.line')?.dataset.key);
+      if (info && lastAppliedQuery) openContextModal(info);
     } else if (d.page) {
       pageTo(Number(d.page));
     } else if ('more' in d) {
@@ -2053,10 +2270,7 @@
     }
   }
 
-  if (history.state?.state && location.hash === '#results') {
-    homeState = history.state.homeState || homeState;
-    switchPage(true, history.state.state, history.state.y || 0, history.state.restore);
-  }
+  restoreLocation(history.state);
 
   hydrateStatsAndSite();
   renderList();

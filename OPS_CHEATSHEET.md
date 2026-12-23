@@ -453,6 +453,11 @@ $env:PYTHONIOENCODING = "utf-8"
 
 ### 6.3 本地人工校对台与规则沉淀（`run.py serve`）
 
+**2026-12-24 · dev 本地核对基线**　`backend/app.py` 按需创建并缓存 Uvicorn 入口。仅导入 `create_app` 不访问数据库。`local_app` 保留初始化与迁移，`app` 读取 `ZJ_ENABLE_ADMIN`。公网固定用 `backend.app:public_app` 且设 `ZJ_ENABLE_ADMIN=0`。只读模式启动时使用 `mode=ro` 和 `PRAGMA query_only=ON` 校验 `ZJ_DB_PATH` 指向的已有文件及 `videos`、`subtitles`、`subtitles_fts`、`live_sessions`、`session_video_segments` 五张核心表。路径错误、空文件、缺表或无法打开会抛出 `RuntimeError`，不会自动建库。出现该错误时先核对路径、服务账号读取权限和同步产物。已建表的零行测试库允许启动，核对实际数据量请查 `/api/v1/stats`。
+
+- **本地前端验收**　用下方只读命令启动后，点首页「迪迦奥特曼」，核对标题卡片与清空关键词后的时间轴。点「分享搜索」在新标签页恢复筛选和页码，点「复制这句」核对选中台词、时间、B 站链接。CSV 按钮显示全部条数或前 2,000 条。站内返回须保留展开条数与滚动位置。详细参数见 `frontend/README.md`。
+- **回归检查**　项目根目录执行 `node tests\frontend_behavior.cjs` 和 `.\.venv\Scripts\python.exe -m pytest -v`。前者使用模拟接口，后者的启动校验使用临时 SQLite 库。
+
 - **项目位置**：`backend/app.py` + `backend/routers/admin.py` + `backend/debug_console.html`（通过 `run.py serve` 启动，使用 `.venv`）
 - **作用与内容**：启动本地 FastAPI 后端与前端界面：
   - 公开检索页：`http://127.0.0.1:8000/`（三层日系画报风纯静态站点，FastAPI 自动挂载 `/images`、`/styles.css`、`/app.js`、`/config.js`；使用说明中「B站视频评论区」直链可在 `frontend/config.js` 的 `FEEDBACK_VIDEO_URL` 或环境变量 `ZJ_FEEDBACK_VIDEO_URL` 中按需配置；原公开「全库下载」入口已移除，改为引导 B 站私信联系维护者获取）
@@ -473,6 +478,10 @@ $env:PYTHONIOENCODING = "utf-8"
 
 # 【启动·模拟云端只读模式】关闭所有 admin 接口与 /admin 页面
 .\.venv\Scripts\python.exe run.py serve --public-only
+
+# 【状态】另开终端检查服务与可见字幕量，前台服务无需暂停，停止后可重新启动
+Invoke-RestMethod -Uri 'http://127.0.0.1:8000/api/v1/health'
+Invoke-RestMethod -Uri 'http://127.0.0.1:8000/api/v1/stats' | Select-Object subtitles_visible
 
 # 【中止】前台终端直接按 Ctrl+C；若在后台运行，按监听端口/进程查杀：
 Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'run\.py\s+serve|uvicorn' } | Select-Object ProcessId, Name, CommandLine | Format-List

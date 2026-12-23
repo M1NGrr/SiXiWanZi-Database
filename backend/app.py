@@ -13,7 +13,8 @@
 from __future__ import annotations
 
 import os
-from contextlib import asynccontextmanager
+import sqlite3
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from typing import Optional
 
@@ -26,12 +27,33 @@ from sixiwanzi_corpus import __version__ as CORPUS_VERSION
 from sixiwanzi_corpus.config import PROJECT_ROOT, load_config
 from sixiwanzi_corpus.db import CorpusDB
 from sixiwanzi_corpus.search import SearchQueryError, SearchService, SearchTimeoutError
+from sixiwanzi_corpus.search_index import read_connection
 
 from .routers.admin import build_admin_router
 from .routers.public import build_public_router
 
 DEBUG_CONSOLE_PATH = Path(__file__).resolve().parent / "debug_console.html"
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
+
+
+class _PublicDB(CorpusDB):
+    """统计接口也复用检索的只读连接，避免普通连接建库或切换 WAL。"""
+
+    def connect(self, *, check_same_thread: bool = True) -> sqlite3.Connection:
+        return read_connection(self.db_path)
+
+    def validate(self) -> None:
+        required = {"videos", "subtitles", "subtitles_fts", "live_sessions", "session_video_segments"}
+        if not self.db_path.is_file():
+            raise RuntimeError(f"公网只读数据库不存在，请检查 ZJ_DB_PATH：{self.db_path}")
+        try:
+            with closing(self.connect()) as conn:
+                tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        except sqlite3.Error as exc:
+            raise RuntimeError(f"无法读取公网数据库 {self.db_path}：{exc}") from exc
+        missing = required - tables
+        if missing:
+            raise RuntimeError(f"公网只读数据库 {self.db_path} 缺少核心表：{', '.join(sorted(missing))}")
 
 
 def _parse_cors_origins() -> list[str]:
@@ -55,8 +77,12 @@ def create_app(
         )
 
     cfg = load_config(db_path=db_path)
-    db = CorpusDB(cfg.db_path)
-    db.init_db()
+    if enable_admin:
+        db = CorpusDB(cfg.db_path)
+        db.init_db()
+    else:
+        db = _PublicDB(cfg.db_path)
+        db.validate()
     search = SearchService(db)
 
     @asynccontextmanager
@@ -158,10 +184,11 @@ def create_app(
     return app
 
 
-# 供 Uvicorn 直接加载的两种明确实例：
-# - backend.app:public_app -> 云端生产只读后端（推荐上云使用）
-# - backend.app:local_app  -> 本地含运维与调试台的完整实例
-# - backend.app:app        -> 按环境变量 ZJ_ENABLE_ADMIN 自动切换
-public_app = create_app(enable_admin=False)
-local_app = create_app(enable_admin=True)
-app = create_app()
+def __getattr__(name: str) -> FastAPI:
+    """仅构造 Uvicorn 请求的入口，普通导入不触碰数据库。"""
+    modes = {"public_app": False, "local_app": True, "app": None}
+    if name not in modes:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    instance = create_app(enable_admin=modes[name])
+    globals()[name] = instance
+    return instance
