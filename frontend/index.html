@@ -141,12 +141,12 @@
    <div id="playerBox"></div>
    <div class="sync-bar">
     <div class="sync-buttons">
-     <button id="follow" role="switch" aria-checked="true">跟随滚动</button>
+     <button id="follow" type="button" aria-pressed="false" aria-describedby="syncHelp" disabled>字幕计时未启用</button>
      <output id="syncTime" aria-live="off"></output>
     </div>
     <div class="clip-links"><a id="watchCurrent" target="_blank" rel="noopener noreferrer">跳转B站 ↗</a></div>
    </div>
-   <p class="sync-help">字幕按时间估算，点击台词可重新定位。</p>
+   <p class="sync-help" id="syncHelp">字幕时间为估算值。B 站嵌入播放器无法同步暂停状态，暂停视频时请点此暂停字幕计时，点击任意台词可重新校准。</p>
    <div id="playStatus" role="status"></div>
    <div class="reading"><div id="nowMeta"></div><p id="nowText"></p></div>
   </section>
@@ -156,7 +156,9 @@
 <dialog id="filters" aria-labelledby="filterTitle">
  <div class="cap"><h3 id="filterTitle">筛选字幕</h3><button data-close aria-label="关闭">×</button></div>
  <form id="options">
-  <div id="speakerLabel">成员 / 团播 · 可多选</div>
+  <div id="speakerLabel">成员 / 团播 · 可多选
+   <small>成员按回放归属筛选（含该主播直播间团播）。单选「团播」只看团播，多选取并集，五项全选等同「全部」。</small>
+  </div>
   <div id="speakers" class="choices" role="group" aria-labelledby="speakerLabel"></div>
   <div id="picker">
    <div class="picker-label"><label for="session">直播场次</label><button type="button" id="foldList" aria-controls="sessionList">收起联想 ↑</button></div>
@@ -183,9 +185,10 @@
  <div class="cap"><h3 id="guideTitle">使用说明</h3><button data-close aria-label="关闭">×</button></div>
  <ol>
   <li><h4>搜台词与热梗</h4><p>输入关键词后回车，空格分隔的多个词需在同一条字幕中出现。结果默认按直播场次聚合，可一键切换到「逐条」浏览。</p></li>
-  <li><h4>多维筛选与同音扩展</h4><p>点「筛选」按成员、团播、直播场次或日期范围查找。输入场次标题或日期可实时联想。默认开启同音词与别称扩展，触发后可在结果页点「仅搜原词」。</p></li>
-  <li><h4>视频对照与空降 B 站</h4><p>点台词后的「在上下文中查看」，左侧可滚动阅读本分 P 的完整字幕，右侧同步播放 B 站视频，当前台词随播放高亮。点时间戳或弹窗内的「跳转B站」，直达对应分 P 和时间点。选「仅主播原声」可过滤外部音轨。</p></li>
-  <li><h4>全场阅读与一键导出</h4><p>点直播标题或「全场时间轴」，按分 P 顺序阅读整场字幕，随时可点「返回」回到原检索位置。点「全列表导出」可下载当前筛选的全部字幕，CSV 表格含场次、直播时间、时间戳与 B 站链接。</p></li>
+  <li><h4>多维筛选与同音扩展</h4><p>按回放归属选择成员，含该主播直播间团播。日期按开播日筛选。输入场次标题或日期可实时联想。默认开启同音词与别称扩展，触发后可在结果页点「仅搜原词」。</p></li>
+  <li><h4>声音来源</h4><p>「全部」保留所有可见字幕。「已识别主播」含混音，排除无关音轨与未识别片段。「无关音轨」只看外部声音。</p></li>
+  <li><h4>视频对照与空降 B 站</h4><p>点「在上下文中查看」可对照本分 P 的字幕和视频。暂停视频时请同时点「暂停字幕计时」，恢复播放后点「继续字幕计时」。点击台词可重新校准，点「跳转B站」直达对应分 P 和时间点。</p></li>
+  <li><h4>全场阅读与一键导出</h4><p>点直播标题或「全场时间轴」，按分 P 顺序阅读整场字幕，随时可点「返回」回到原检索位置。点「全列表导出」可下载当前筛选的前 50,000 条字幕，CSV 表格含场次、直播时间、时间戳与 B 站链接。</p></li>
  </ol>
  <aside class="accuracy" aria-labelledby="accuracyTitle">
   <h4 id="accuracyTitle">关于数据准确度的声明</h4>
@@ -209,7 +212,7 @@
   <h4>技术实现</h4>
   <ul>
    <li><b>语音转录与对齐</b>本地用 <span>Qwen3-ASR-1.7B</span> 转录直播音频，用 <span>Qwen3-ForcedAligner-0.6B</span> 校准词级时间戳，再用自建词表纠正专有名词。</li>
-   <li><b>声纹识别</b>用多原型 CAM++ 模型比对四位成员的声纹并打分，区分「主播原声 / 混音 / 主播无关音轨」。</li>
+   <li><b>声纹识别</b>用多原型 CAM++ 模型比对四位成员的声纹并打分，区分「主播原声 / 混音 / 无关音轨 / 未识别」。</li>
    <li><b>检索与站点架构</b>用 SQLite + FTS5 建立全文索引，FastAPI 提供只读接口，前端采用轻量纯静态页面。</li>
   </ul>
  </section>

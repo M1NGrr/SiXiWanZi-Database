@@ -17,6 +17,13 @@ from sixiwanzi_corpus.db import CorpusDB
 from sixiwanzi_corpus.search import SearchQuery, SearchService
 
 
+_SPEAKER_DESCRIPTION = (
+    "all=全部，host=排除无关音轨（含未识别），host_verified=已识别主播（含混音，"
+    "排除无关音轨与未识别片段），external=无关音轨，unknown=未识别"
+)
+_MEMBER_DESCRIPTION = "成员按回放归属筛选（含该主播直播间团播），团播单选仅团播，逗号分隔多选取并集"
+
+
 def _load_announcements() -> List[Dict[str, Any]]:
     """实时读取 config/announcements.json 中的有效公告，改文件即刻生效无需重启服务."""
     env_path = os.getenv("ZJ_ANNOUNCEMENTS_PATH", "").strip()
@@ -124,15 +131,15 @@ def build_public_router(db: CorpusDB, cfg: AppConfig) -> APIRouter:
     def search(
         q: str = Query(default="", description="检索关键词（空格分隔多词 AND）"),
         up_name: Optional[str] = Query(
-            default=None, description="UP 主简称过滤（支持逗号分隔多个及并行标签 团播，如 沐霂,恬豆 或 沐霂,团播）"
+            default=None, description=_MEMBER_DESCRIPTION
         ),
         scene_type: Optional[str] = Query(
             default=None,
             pattern="^(all|solo|group)$",
             description="直播形式筛选：all=全部，solo=仅单播（不含团播），group=仅团播（≥2位成员同场）",
         ),
-        date_from: Optional[str] = Query(default=None, description="起始日期 YYYY-MM-DD"),
-        date_to: Optional[str] = Query(default=None, description="截止日期 YYYY-MM-DD"),
+        date_from: Optional[str] = Query(default=None, description="起始开播日 YYYY-MM-DD"),
+        date_to: Optional[str] = Query(default=None, description="截止开播日 YYYY-MM-DD"),
         bvid: Optional[str] = Query(default=None, description="限定单个 BV 号"),
         session_id: Optional[str] = Query(default=None, description="限定单个直播场次 session_id"),
         part_page: Optional[int] = Query(default=None, ge=1, description="限定分 P 编号（配合 bvid 使用）"),
@@ -143,12 +150,12 @@ def build_public_router(db: CorpusDB, cfg: AppConfig) -> APIRouter:
         ),
         host_only: bool = Query(
             default=False,
-            description="兼容参数：过滤声纹识别出的非主播原声（等价于 speaker_source=host）",
+            description="兼容参数，等价于 speaker_source=host，保留未识别",
         ),
         speaker_source: Optional[str] = Query(
             default=None,
-            pattern="^(all|host|host_verified|external)$",
-            description="声音来源筛选：all=全部来源，host=仅主播原声（过滤无关音轨），host_verified=仅已识别主播原声，external=仅主播无关音轨",
+            pattern="^(all|host|host_verified|external|unknown)$",
+            description=_SPEAKER_DESCRIPTION,
         ),
         sort: str = Query(default="date_desc", pattern="^(date_desc|date_asc|relevance)$"),
         limit: int = Query(default=20, ge=1, le=200),
@@ -179,19 +186,20 @@ def build_public_router(db: CorpusDB, cfg: AppConfig) -> APIRouter:
     def search_grouped(
         q: str = Query(default="", description="检索关键词（空格分隔多词 AND）"),
         up_name: Optional[str] = Query(
-            default=None, description="UP 主简称过滤（支持逗号分隔多个及并行标签 团播）"
+            default=None, description=_MEMBER_DESCRIPTION
         ),
         scene_type: Optional[str] = Query(
             default=None, pattern="^(all|solo|group)$"
         ),
-        date_from: Optional[str] = Query(default=None, description="起始日期 YYYY-MM-DD"),
-        date_to: Optional[str] = Query(default=None, description="截止日期 YYYY-MM-DD"),
+        date_from: Optional[str] = Query(default=None, description="起始开播日 YYYY-MM-DD"),
+        date_to: Optional[str] = Query(default=None, description="截止开播日 YYYY-MM-DD"),
         bvid: Optional[str] = Query(default=None, description="限定单个 BV 号"),
         session_id: Optional[str] = Query(default=None, description="限定单个直播场次 session_id"),
+        part_page: Optional[int] = Query(default=None, ge=1),
         fuzzy: bool = Query(default=True),
         host_only: bool = Query(default=False),
         speaker_source: Optional[str] = Query(
-            default=None, pattern="^(all|host|host_verified|external)$"
+            default=None, pattern="^(all|host|host_verified|external|unknown)$", description=_SPEAKER_DESCRIPTION
         ),
         sort: str = Query(default="date_desc", pattern="^(date_desc|date_asc|hits_desc)$"),
         sample_size: int = Query(default=3, ge=1, le=10),
@@ -207,6 +215,7 @@ def build_public_router(db: CorpusDB, cfg: AppConfig) -> APIRouter:
             date_to=date_to,
             bvid=bvid,
             session_id=session_id,
+            part_page=part_page,
             include_hidden=False,
             host_only=host_only,
             speaker_source=speaker_source,
@@ -220,17 +229,17 @@ def build_public_router(db: CorpusDB, cfg: AppConfig) -> APIRouter:
     @router.get("/search/export", summary="流式导出当前检索条件的完整字幕列表（UTF-8 BOM CSV）")
     def export_search_csv(
         q: str = Query(default=""),
-        up_name: Optional[str] = Query(default=None),
+        up_name: Optional[str] = Query(default=None, description=_MEMBER_DESCRIPTION),
         scene_type: Optional[str] = Query(default=None, pattern="^(all|solo|group)$"),
-        date_from: Optional[str] = Query(default=None),
-        date_to: Optional[str] = Query(default=None),
+        date_from: Optional[str] = Query(default=None, description="起始开播日 YYYY-MM-DD"),
+        date_to: Optional[str] = Query(default=None, description="截止开播日 YYYY-MM-DD"),
         bvid: Optional[str] = Query(default=None),
         session_id: Optional[str] = Query(default=None),
         part_page: Optional[int] = Query(default=None, ge=1),
         fuzzy: bool = Query(default=True),
         host_only: bool = Query(default=False),
         speaker_source: Optional[str] = Query(
-            default=None, pattern="^(all|host|host_verified|external)$"
+            default=None, pattern="^(all|host|host_verified|external|unknown)$", description=_SPEAKER_DESCRIPTION
         ),
         sort: str = Query(default="date_desc", pattern="^(date_desc|date_asc|relevance)$"),
         label: Optional[str] = Query(default=None, max_length=64),
@@ -322,12 +331,16 @@ def build_public_router(db: CorpusDB, cfg: AppConfig) -> APIRouter:
         end_sec: Optional[float] = Query(default=None, ge=0.0),
         limit: int = Query(default=200, ge=1, le=15000),
     ) -> Dict[str, Any]:
-        return search_svc.get_subtitle_window(
+        window = search_svc.get_subtitle_window(
             bvid=bvid,
             page=page,
             start_sec=start_sec,
             end_sec=end_sec,
             limit=limit,
         )
+
+        if window is None:
+            raise HTTPException(status_code=404, detail="未找到该视频分 P")
+        return window
 
     return router

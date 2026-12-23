@@ -175,9 +175,10 @@
     if (t != null) params.push('t=' + Math.max(0, Math.floor(Number(t))));
     return params.length ? `${base}?${params.join('&')}` : base;
   };
-  const originalLink = (s) => {
+  const originalLink = (s, label = '跳转B站 ↗') => {
+    if (s.is_external_playable === false || String(s.bvid).startsWith('OSS_')) return '';
     const url = s.video_url || videoUrl(s.bvid, s.page);
-    return url ? `<a class="original" href="${escape(url)}"${external}>跳转B站 ↗</a>` : '';
+    return url ? `<a class="original" href="${escape(url)}"${external}>${escape(label)}</a>` : '';
   };
   const hostNameHtml = (s) => {
     const name = s.name || s.up_name || s.session_up_name || '';
@@ -190,8 +191,9 @@
   function speakerLabelFromItem(it) {
     const lab = it.speaker_label || 'unknown';
     const name = String(it.speaker_name || '').trim() || String(it.up_name || '').trim();
+    if (lab === 'unknown') return '未识别';
     if (lab === 'external') return '无关音轨';
-    if (lab === 'mixed') return (name || '主播') + '·混';
+    if (lab === 'mixed') return name ? name + '·混' : '混音';
     if (lab === 'host') return name || '主播';
     return name || '未识别';
   }
@@ -199,7 +201,7 @@
     const lab = it.speaker_label || 'unknown';
     const name = String(it.speaker_name || '').trim() || String(it.up_name || '').trim();
     const tag = speakerLabelFromItem(it);
-    const dot = lab === 'external' ? 'transparent' : (TONES[name] || 'transparent');
+    const dot = lab === 'unknown' || lab === 'external' ? 'transparent' : (TONES[name] || 'transparent');
     return `<span class="voice" style="--dot:${dot}">${escape(tag)}</span>`;
   }
 
@@ -473,7 +475,10 @@
   });
 
   // ---- Homepage Recent Sessions ----
+  let recentRequest = null;
   async function renderList() {
+    const token = Symbol();
+    recentRequest = token;
     const key = host || '__all__';
     if (!recentCache.has(key)) {
       el('list').innerHTML = '<div class="recent-loading">正在载入最近直播…</div>';
@@ -483,6 +488,7 @@
         const res = await fetch(apiUrl('/api/v1/sessions?' + params.toString()));
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
+        if (token !== recentRequest) return;
         const items = data.items || [];
         items.forEach((it) => upsertCatalogItem({
           id: it.session_id,
@@ -496,6 +502,7 @@
         }));
         recentCache.set(key, items);
       } catch (err) {
+        if (token !== recentRequest) return;
         el('list').innerHTML = `<div class="recent-error">载入最近直播失败（${escape(err.message)}），请检查后端服务是否已启动。</div>`;
         return;
       }
@@ -527,6 +534,11 @@
   }
 
   // ---- Chips & Dialog Helpers ----
+  function normalizeSelection(names) {
+    const unique = [...new Set(names)];
+    return unique.includes('团播') && MEMBERS.every(({ name }) => unique.includes(name)) ? [] : unique;
+  }
+
   function renderChips() {
     setSession(session);
     const items = selected.map((n) => [n, n]);
@@ -626,7 +638,7 @@
       return;
     }
     const next = {
-      selected: all('[data-speaker][aria-pressed=true]').map((b) => b.dataset.speaker),
+      selected: normalizeSelection(all('[data-speaker][aria-pressed=true]').map((b) => b.dataset.speaker)),
       session: draft,
       from: el('from').value,
       to: el('to').value,
@@ -711,11 +723,11 @@
     clearTimeout(timer);
     timer = undefined;
     all('dialog[open]').forEach((d) => d.close());
-    selected = [...(values.selected || [])];
+    selected = normalizeSelection(values.selected || []);
     session = values.session || '';
     from = values.from || '';
     to = values.to || '';
-    state = { ...defaults, ...values };
+    state = { ...defaults, ...values, selected };
     fuzzy.checked = state.expand;
     query.value = values.q || '';
     syncClearButton();
@@ -783,6 +795,7 @@
   function queue() {
     if (enabled()) {
       clearTimeout(timer);
+      activeAbort?.abort();
       timer = setTimeout(refresh, 240);
     }
   }
@@ -841,12 +854,13 @@
   }
 
   // ---- Core Query Builder & Fetchers ----
-  const sourceParamMap = ['all', 'host', 'external'];
+  const sourceParamMap = ['all', 'host_verified', 'external'];
 
   function buildCommonParams({ includeSort = true, actualMode = 0, partObj = null } = {}) {
     const params = new URLSearchParams();
     const q = query.value.trim();
     if (q) params.set('q', q);
+    selected = normalizeSelection(selected);
     if (selected.length) params.set('up_name', selected.join(','));
     if (from) params.set('date_from', from);
     if (to) params.set('date_to', to);
@@ -875,6 +889,7 @@
     const res = await fetch(apiUrl('/api/v1/sessions/' + encodeURIComponent(sid)), { signal });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const detail = await res.json();
+    if (signal.aborted) return null;
     sessionDetailCache.set(sid, detail);
     upsertCatalogItem({
       id: detail.session_id,
@@ -899,13 +914,13 @@
     );
   }
 
-  function renderRecordHeader(detail) {
+  function renderRecordHeader(detail, partObj) {
     const tone = TONES[detail.up_name] || '#a7c9d3';
     const parts = detail.parts || [];
     return (
       `<article class="unit single" style="--tone:${tone}">` +
       `<div class="head">${hostNameHtml(detail)}<strong class="recordTitle">${escape(detail.session_title)}</strong>` +
-      `<time>${stamp(detail)}</time><span>共 ${fmt(detail.total_lines)} 条字幕</span>${originalLink(detail)}</div>` +
+      `<time>${stamp(detail)}</time><span>共 ${fmt(detail.total_lines)} 条字幕</span>${partObj ? originalLink(partObj) : originalLink(parts[0] || detail, '从首段播放 ↗')}</div>` +
       `<div class="parts" role="group" aria-label="切换分 P">` +
       ['全部', ...parts.map((p) => p.label || 'P' + p.page)]
         .map((v, i) => `<button data-option="part" data-value="${i - 1}" aria-pressed="${i - 1 === state.part}">${escape(v)}</button>`)
@@ -1020,6 +1035,52 @@
     );
   }
 
+  function renderBack(isLocked) {
+    if (isLocked) {
+      const back = document.createElement('button');
+      back.id = 'timelineBack';
+      back.textContent = !state.back
+        ? '← 返回首页'
+        : state.back.q
+          ? `← 返回「${state.back.q}」的检索结果`
+          : '← 返回上一个检索结果';
+      back.onclick = () => {
+        save();
+        history.back();
+      };
+      el('stat').append(back);
+    }
+  }
+
+  function renderControls(mode) {
+    const locked = mode === 2;
+    const sorts = mode === 0 ? ['最新开播', '最早开播', '命中最多'] : ['最新', '最早'];
+    if (mode === 1 && query.value.trim()) sorts.push('相关度');
+    if (!locked && state.sort >= sorts.length) state.sort = 0;
+    el('controls').innerHTML =
+      (locked ? '' : segment('view', '视图', ['按场次', '逐条'])) +
+      segment('source', '声音来源', ['全部', '已识别主播', '无关音轨']) +
+      (locked ? '<span class="chrono">按播放顺序 ↓</span>' : segment('sort', '排序', sorts));
+  }
+
+  function resetResults(mode) {
+    lastCount = 0;
+    lastPages = 1;
+    lastHighlightRegex = lastFuzzyExpanded = lastLockedDetail = null;
+    renderedLineCache.clear();
+    groupStateCache.clear();
+    partSubtitlesCache.clear();
+    if (mode !== 2 || !sessionDetailCache.has(session)) sessionDetailCache.clear();
+    resetExport(0);
+    el('stat').innerHTML = '<div class="totals" role="status">正在检索…</div>';
+    renderBack(mode === 2);
+    el('record').replaceChildren();
+    el('pager').replaceChildren();
+    el('stream').className = mode ? 'ledger' : '';
+    el('stream').innerHTML = '<div class="loading-state">正在载入字幕…</div>';
+    renderControls(mode);
+  }
+
   async function calculate(restoreY = 0) {
     if (activeAbort) activeAbort.abort();
     const ctrl = new AbortController();
@@ -1037,16 +1098,14 @@
     chips.querySelector('[data-reset]')?.remove();
     if (chips.children.length) chips.insertAdjacentHTML('beforeend', '<button type="button" data-reset>重置</button>');
 
-    el('stream').className = actualMode ? 'ledger' : '';
-    el('stream').innerHTML = '<div class="loading-state">正在检索全库字幕…</div>';
-    el('pager').innerHTML = '';
-    resetExport(0);
+    resetResults(actualMode);
 
     try {
       let lockedDetail = null;
       let partObj = null;
       if (isLocked) {
         lockedDetail = await loadSessionDetail(session, signal);
+        if (signal.aborted) return;
         lastLockedDetail = lockedDetail;
         renderChips();
         chips.querySelector('[data-reset]')?.remove();
@@ -1056,10 +1115,7 @@
         } else {
           state.part = -1;
         }
-        el('record').innerHTML = renderRecordHeader(lockedDetail);
-      } else {
-        lastLockedDetail = null;
-        el('record').innerHTML = '';
+        el('record').innerHTML = renderRecordHeader(lockedDetail, partObj);
       }
 
       const params = buildCommonParams({ includeSort: true, actualMode, partObj });
@@ -1069,7 +1125,16 @@
       const endpoint = actualMode === 0 ? '/api/v1/search/grouped' : '/api/v1/search';
       const t0 = performance.now();
       const res = await fetch(apiUrl(endpoint + '?' + params.toString()), { signal });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
+      if (!res.ok) {
+        let detail = '';
+        try {
+          const errBody = await res.json();
+          if (errBody?.detail) detail = String(errBody.detail);
+        } catch {
+          // Ignore non-JSON error responses (e.g. Nginx HTML 504)
+        }
+        throw new Error(detail ? `${detail}（HTTP ${res.status}）` : 'HTTP ' + res.status);
+      }
       const data = await res.json();
       if (signal.aborted) return;
 
@@ -1092,30 +1157,7 @@
           ? `<div class="hint"><span>已含同音词：${extras.slice(0, 8).map(escape).join('、')}${extras.length > 8 ? ' 等' : ''}</span><button type="button" id="exactOnly">仅搜原词</button></div>`
           : '');
 
-      if (isLocked) {
-        const back = document.createElement('button');
-        back.id = 'timelineBack';
-        back.textContent = !state.back
-          ? '← 返回首页'
-          : state.back.q
-            ? `← 返回「${state.back.q}」的检索结果`
-            : '← 返回上一个检索结果';
-        back.onclick = () => {
-          save();
-          history.back();
-        };
-        el('stat').append(back);
-      }
-
-      el('controls').innerHTML =
-        (isLocked ? '' : segment('view', '视图', ['按场次', '逐条'])) +
-        segment('source', '声音来源', ['全部', '仅主播原声', '无关音轨']) +
-        (isLocked
-          ? '<span class="chrono">按播放顺序 ↓</span>'
-          : segment('sort', '排序', actualMode ? ['最新', '最早', '相关度'] : ['最新开播', '最早开播', '命中最多']));
-
-      renderedLineCache.clear();
-      groupStateCache.clear();
+      renderBack(isLocked);
       resetExport(totalLines);
 
       if (!totalLines) {
@@ -1131,9 +1173,14 @@
       renderPager(state.page, totalPages);
       topOf(restoreY);
     } catch (err) {
-      if (err.name === 'AbortError') return;
+      if (signal.aborted || err.name === 'AbortError') return;
       el('stat').innerHTML = '<div><span class="caption">SEARCH ERROR</span><div class="totals">检索失败</div></div>';
-      el('stream').innerHTML = `<div class="empty"><h3>无法连接检索接口</h3><p>${escape(err.message)}</p></div>`;
+      renderBack(isLocked);
+      el('stream').innerHTML =
+        `<div class="empty search-error" role="alert"><h3>无法载入检索结果</h3><p>${escape(err.message)}</p>` +
+        '<button data-retry>重试</button>' +
+        (actualMode === 0 ? '<button data-option="view" data-value="1">改用逐条视图</button>' : '') +
+        '</div>';
     }
   }
 
@@ -1147,7 +1194,11 @@
   async function showBatch(box, targetShown) {
     const sid = box?.dataset.group;
     const entry = groupStateCache.get(sid);
-    if (!entry) return;
+    const signal = activeAbort?.signal;
+    if (!entry || !signal || signal.aborted) return;
+    const token = Symbol();
+    entry.request = token;
+    const stale = () => signal.aborted || entry.request !== token || groupStateCache.get(sid) !== entry;
     const parent = box.querySelector('.lines');
     const foldEl = box.querySelector('.fold');
 
@@ -1172,11 +1223,13 @@
         params.set('sort', 'date_asc');
         params.set('limit', String(Math.max(30, targetShown - entry.loaded.length)));
         params.set('offset', String(entry.loaded.length));
-        const res = await fetch(apiUrl('/api/v1/search?' + params.toString()));
+        const res = await fetch(apiUrl('/api/v1/search?' + params.toString()), { signal });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
+        if (stale()) return;
         entry.loaded.push(...(data.items || []));
       } catch (err) {
+        if (stale()) return;
         foldEl.innerHTML = foldHtml(entry.group.hit_count, prevShown);
         return;
       }
@@ -1209,7 +1262,8 @@
   }
 
   exportButton.onclick = async () => {
-    if (!lastCount || exportButton.disabled) return;
+    const signal = activeAbort?.signal;
+    if (!lastCount || exportButton.disabled || !signal || signal.aborted) return;
     exportButton.disabled = true;
     exportLabel.textContent = '正在生成 CSV…';
     try {
@@ -1232,13 +1286,14 @@
       const label = query.value.trim() || lastLockedDetail?.session_title || selected.join('_') || '全部';
       params.set('label', label.slice(0, 48));
 
-      const res = await fetch(apiUrl('/api/v1/search/export?' + params.toString()));
+      const res = await fetch(apiUrl('/api/v1/search/export?' + params.toString()), { signal });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const total = Number(res.headers.get('X-Export-Total') || lastCount);
       const exported = Number(res.headers.get('X-Export-Count') || total);
       const truncated = res.headers.get('X-Export-Truncated') === '1';
 
       const blob = await res.blob();
+      if (signal.aborted) return;
       const safe = Array.from(label.replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_')).slice(0, 48).join('') || '全部';
       const url = URL.createObjectURL(blob);
       downloadFile(url, `四禧丸子字幕_${safe}_${exported}条.csv`);
@@ -1251,6 +1306,7 @@
         : `已导出 ${fmt(exported)} 条`;
       feedbackTimer = setTimeout(() => resetExport(lastCount), 3000);
     } catch {
+      if (signal.aborted) return;
       exportButton.disabled = false;
       exportLabel.textContent = '导出失败，请重试';
       clearTimeout(feedbackTimer);
@@ -1271,7 +1327,13 @@
     const info = row ? renderedLineCache.get(row.dataset.key) : null;
     if (!info) return;
 
-    if (contextAbort) contextAbort.abort();
+    stopPlayback();
+    el('watchCurrent').hidden = true;
+    el('watchCurrent').removeAttribute('href');
+    el('syncTime').textContent = '';
+    el('follow').disabled = true;
+    el('follow').setAttribute('aria-pressed', 'false');
+    el('follow').textContent = '字幕计时未启用';
     const ctrl = new AbortController();
     contextAbort = ctrl;
 
@@ -1300,6 +1362,7 @@
         );
         if (!res.ok) throw new Error('HTTP ' + res.status);
         payload = await res.json();
+        if (ctrl.signal.aborted) return;
         partSubtitlesCache.set(cacheKey, payload);
       }
       if (ctrl.signal.aborted || !modal.open) return;
@@ -1353,7 +1416,8 @@
         hits,
         index: targetIdx,
         only: false,
-        follow: true,
+        manualPaused: false,
+        playerPaused: false,
       };
       el('matchedLines').querySelector('b').textContent = fmt(hits.length);
       for (const id of ['matchedLines', 'prevHit', 'nextHit']) el(id).hidden = !hits.length;
@@ -1361,7 +1425,7 @@
       drawCues(false);
       seekCue(targetIdx);
     } catch (err) {
-      if (err.name === 'AbortError') return;
+      if (ctrl.signal.aborted || !modal.open || err.name === 'AbortError') return;
       cueList.innerHTML = `<div class="cue-loading">载入本分 P 字幕失败（${escape(err.message)}）。</div>`;
     }
   }
@@ -1412,9 +1476,6 @@
     );
     el('prevHit').disabled = !c.hits.length || i <= c.hits[0];
     el('nextHit').disabled = !c.hits.length || i >= c.hits.at(-1);
-    if (c.playable) {
-      el('watchCurrent').href = videoUrl(c.bv, c.p, l.start_sec);
-    }
     el('nowMeta').innerHTML = `<time>${formatHmsInt(l.start_sec)}</time>${speakerTagFromItem(l)}`;
     el('nowText').innerHTML = highlightText(l.content);
   }
@@ -1430,13 +1491,14 @@
   function seekCue(i) {
     const c = playback;
     if (!c || !c.lines[i]) return;
-    const t = Math.floor(c.lines[i].start_sec);
+    const t = c.lines[i].start_sec;
     unloadPlayer();
     clearTimeout(c.loading);
     c.ready = false;
-    c.paused = !navigator.onLine || !c.playable;
+    c.playerPaused = false;
+    c.pendingTime = null;
     anchor(t);
-    setFollow(c.follow);
+    updateClock();
     focusCue(i);
     const status = el('playStatus');
     if (!c.playable) {
@@ -1456,18 +1518,22 @@
     frame.setAttribute('frameborder', '0');
     frame.src =
       `${playerOrigin}/player.html?isOutside=true&bvid=${encodeURIComponent(c.bv)}` +
-      `&p=${c.p}&t=${t}&autoplay=1&danmaku=0&high_quality=1`;
+      `&p=${c.p}&t=${Math.floor(t)}&autoplay=1&danmaku=0&high_quality=1`;
     status.textContent = '正在载入 B 站播放器…';
     c.loading = setTimeout(() => {
-      if (navigator.onLine) status.textContent = '加载较慢，可点「跳转B站 ↗」打开观看。';
+      if (frame === player.firstChild && playback === c) {
+        status.textContent = '加载较慢，字幕计时尚未启动，可点「跳转B站 ↗」打开观看。';
+      }
     }, 8000);
+    frame.onerror = () => {
+      if (frame === player.firstChild && playback === c) disableClock('播放器加载失败，点击台词重试。');
+    };
     frame.onload = () => {
-      if (frame !== player.firstChild) return;
+      if (frame !== player.firstChild || playback !== c || c.ready || !navigator.onLine) return;
       clearTimeout(c.loading);
       c.ready = true;
       anchor(t);
-      setFollow(c.follow);
-      status.textContent = '';
+      updateClock();
     };
     player.append(frame);
   }
@@ -1476,20 +1542,26 @@
     if (!playback) return;
     playback.start = t;
     playback.at = performance.now();
+    displayTime(t);
+  }
+
+  function displayTime(t) {
+    const c = playback;
     el('syncTime').textContent = formatHmsInt(Math.floor(t));
+    if (c.playable) el('watchCurrent').href = videoUrl(c.bv, c.p, t);
   }
 
   function position() {
     const c = playback;
     if (!c) return 0;
-    return Math.min(c.duration, c.start + (c.ready && c.follow && !c.paused ? (performance.now() - c.at) / 1000 : 0));
+    return Math.min(c.duration, c.start + (c.ready && !c.manualPaused && !c.playerPaused ? (performance.now() - c.at) / 1000 : 0));
   }
 
   function tick() {
     const c = playback;
     if (!c) return;
     const t = position();
-    el('syncTime').textContent = formatHmsInt(Math.floor(t));
+    displayTime(t);
     let lo = 0;
     let hi = c.lines.length;
     while (lo < hi) {
@@ -1505,38 +1577,67 @@
 
   window.addEventListener('message', (e) => {
     const c = playback;
-    if (!c?.ready || !c.follow || e.origin !== playerOrigin || e.source !== player.firstChild?.contentWindow) return;
+    if (!c?.ready || e.origin !== playerOrigin || e.source !== player.firstChild?.contentWindow) return;
     let msg = e.data;
     if (typeof msg === 'string') {
       try { msg = JSON.parse(msg); } catch { return; }
     }
     const t = msg?.currentTime ?? msg?.data?.currentTime;
     const ev = msg?.event ?? msg?.type;
-    if (Number.isFinite(t) && t >= 0 && t <= c.duration) anchor(t);
-    if (['play', 'playing', 'pause', 'ended'].includes(ev)) {
-      anchor(position());
-      c.paused = ev === 'pause' || ev === 'ended';
+    if (ev === 'error') {
+      disableClock('播放器加载失败，点击台词重试。');
+      return;
     }
-    tick();
+    const validTime = Number.isFinite(t) && t >= 0 && t <= c.duration;
+    const stateChange = ['play', 'playing', 'pause', 'ended'].includes(ev);
+    if (!validTime && !stateChange) return;
+    // 手动暂停期间只记录可信事件，不改变可见时间、高亮与跳转链接。
+    if (c.manualPaused) {
+      if (validTime) c.pendingTime = t;
+    } else if (stateChange || !c.playerPaused) {
+      anchor(validTime ? t : position());
+    }
+    if (stateChange) {
+      c.playerPaused = ev === 'pause' || ev === 'ended';
+      updateClock();
+    }
+    if (!c.manualPaused && (!c.playerPaused || stateChange)) tick();
   });
 
-  function setFollow(on) {
+  function updateClock() {
     const c = playback;
-    if (!c) return;
     clearInterval(c.timer);
-    c.follow = on;
-    el('follow').setAttribute('aria-checked', String(on));
-    if (on && c.ready) {
-      c.timer = setInterval(() => {
-        if (!c.paused) tick();
-      }, 160);
+    const button = el('follow');
+    const running = c.ready && !c.manualPaused && !c.playerPaused;
+    button.disabled = !c.ready;
+    button.setAttribute('aria-pressed', String(c.ready && c.manualPaused));
+    button.textContent = !c.ready ? '字幕计时未启用' : c.manualPaused ? '继续字幕计时' : '暂停字幕计时';
+    if (c.ready) {
+      el('playStatus').textContent = c.manualPaused ? '字幕计时已暂停。' : c.playerPaused ? '播放器已暂停，等待恢复播放。' : '';
     }
+    if (running) c.timer = setInterval(tick, 160);
   }
 
-  el('follow').onclick = () => {
-    if (!playback) return;
+  function disableClock(message) {
+    const c = playback;
+    if (!c || !c.playable) return;
+    clearTimeout(c.loading);
     anchor(position());
-    setFollow(!playback.follow);
+    c.ready = false;
+    updateClock();
+    unloadPlayer();
+    el('playStatus').textContent = message;
+  }
+  window.addEventListener('offline', () => disableClock('当前离线，联网后点击台词重试。'));
+
+  el('follow').onclick = () => {
+    const c = playback;
+    if (!c?.ready) return;
+    anchor(c.pendingTime ?? position());
+    c.pendingTime = null;
+    c.manualPaused = !c.manualPaused;
+    updateClock();
+    if (!c.manualPaused) tick();
   };
   el('allLines').onclick = () => drawCues(false);
   el('matchedLines').onclick = () => drawCues(true);
@@ -1596,7 +1697,10 @@
       refresh();
     } else if ('clear' in d) {
       clearQuery.click();
+    } else if ('retry' in d) {
+      calculate();
     } else if (d.option) {
+      if (d.option === 'view' && Number(d.value) !== state.view && state.sort === 2) state.sort = 0;
       state[d.option] = Number(d.value);
       refresh();
     } else if (b.id === 'exactOnly') {
@@ -1633,13 +1737,16 @@
       MEMBERS.forEach(({ name }) => {
         const node = document.querySelector(`[data-member-count="${name}"]`);
         const info = byUpMap[name];
-        const lines = info ? Number(info.subtitle_lines ?? info.visible_lines ?? info.lines ?? 0) : 0;
-        if (node) node.textContent = lines > 0 ? `${fmt(lines)} 条回放字幕` : '已收录回放字幕';
+        const lines = info ? Number(info.visible_lines ?? info.subtitle_lines ?? info.lines ?? 0) : 0;
+        if (node) node.textContent = info ? `${fmt(lines)} 条回放字幕` : '已收录回放字幕';
       });
 
       const dateRange = st.date_min && st.date_max ? `，覆盖 ${st.date_min} 至 ${st.date_max}` : '';
       const totalSub = fmt(st.subtitles_visible ?? st.subtitles_total ?? 0);
-      const totalParts = fmt(st.video_parts_ok ?? st.video_parts_total ?? 0);
+      const members = Object.values(byUpMap);
+      const totalParts = fmt(members.length && members.every((x) => x.visible_parts != null)
+        ? members.reduce((sum, x) => sum + Number(x.visible_parts), 0)
+        : st.video_parts_ok ?? st.video_parts_total ?? 0);
       el('sample').textContent = `当前主库共收录 ${totalParts} 个可见分 P · ${totalSub} 条可见字幕${dateRange}。`;
     } else {
       el('sample').textContent = '实时统计暂不可用，请确认后端只读服务已启动。';

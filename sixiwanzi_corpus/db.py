@@ -14,6 +14,32 @@ from .tokenizer import tokenize_for_fts
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
 
 
+# 检索、导出和可见统计共用同一套分 P 归属。保留原始投稿日期用于兼容。
+PART_METADATA_SQL = """
+    SELECT v.bvid, v.page, v.pub_date, v.title, v.part_title, v.line_count, v.duration_sec,
+           v.subtitle_status, v.is_visible,
+           COALESCE(ls.session_id, v.bvid) AS sid,
+           COALESCE(m.segment_order, v.page) AS segment_order,
+           COALESCE(ls.session_title, v.title) AS session_title,
+           COALESCE(NULLIF(ls.live_date, ''), v.pub_date) AS live_date,
+           COALESCE(ls.live_start_time, '') AS live_start_time,
+           COALESCE(ls.time_precision, 'date') AS time_precision,
+           COALESCE(ls.up_name, v.up_name) AS up_name,
+           COALESCE(ls.scene_type, v.scene_type) AS scene_type
+      FROM videos v
+      LEFT JOIN session_video_segments m ON m.bvid = v.bvid AND m.page = v.page
+      LEFT JOIN live_sessions ls ON ls.session_id = m.session_id
+"""
+
+
+def hidden_line_counts(conn: sqlite3.Connection) -> Dict[Tuple[str, int], int]:
+    """只扫描隐藏行，兼容分 P 内个别字幕另行隐藏的旧库。"""
+    return {(r[0], r[1]): r[2] for r in conn.execute(
+        "SELECT bvid, page, COUNT(*) FROM subtitles INDEXED BY idx_subtitles_filter "
+        "WHERE is_visible = 0 GROUP BY bvid, page"
+    )}
+
+
 @dataclass
 class VideoRecord:
     bvid: str
@@ -65,9 +91,9 @@ class CorpusDB:
     def __init__(self, db_path: str | Path):
         self.db_path = Path(db_path)
 
-    def connect(self) -> sqlite3.Connection:
+    def connect(self, *, check_same_thread: bool = True) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self.db_path), timeout=60.0)
+        conn = sqlite3.connect(str(self.db_path), timeout=60.0, check_same_thread=check_same_thread)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout = 60000;")
         conn.execute("PRAGMA journal_mode = WAL;")
@@ -484,20 +510,19 @@ class CorpusDB:
 
     def get_stats(self) -> Dict[str, Any]:
         with self.session() as conn:
-            # 全部聚合走轻量 videos 表（仅数千行，<3ms），避免在云端小内存机器上全表扫描数百万行 subtitles
+            # 分 P 元数据和隐藏行计数必须来自同一快照。
+            conn.execute("BEGIN")
             summary = conn.execute(
                 """
                 SELECT COUNT(*) AS video_total,
                        COALESCE(SUM(CASE WHEN subtitle_status = 'ok' THEN 1 ELSE 0 END), 0) AS video_ok,
-                       COALESCE(SUM(line_count), 0) AS sub_total,
-                       COALESCE(SUM(CASE WHEN is_visible = 1 THEN line_count ELSE 0 END), 0) AS sub_visible
+                       COALESCE(SUM(line_count), 0) AS sub_total
                   FROM videos
                 """
             ).fetchone()
             video_total = int(summary["video_total"] or 0)
             video_ok = int(summary["video_ok"] or 0)
             sub_total = int(summary["sub_total"] or 0)
-            sub_visible = int(summary["sub_visible"] or 0)
 
             by_up = [
                 dict(r)
@@ -506,40 +531,41 @@ class CorpusDB:
                     SELECT up_name,
                            COUNT(*) AS video_parts,
                            SUM(CASE WHEN subtitle_status = 'ok' THEN 1 ELSE 0 END) AS ok_parts,
-                           COALESCE(SUM(line_count), 0) AS subtitle_lines,
-                           SUM(CASE WHEN subtitle_status = 'ok' AND is_visible = 1 AND scene_type != 'group' THEN 1 ELSE 0 END) AS solo_parts,
-                           COALESCE(SUM(CASE WHEN subtitle_status = 'ok' AND is_visible = 1 AND scene_type != 'group' THEN line_count ELSE 0 END), 0) AS solo_lines
+                           COALESCE(SUM(line_count), 0) AS subtitle_lines
                       FROM videos
                      GROUP BY up_name
                      ORDER BY subtitle_lines DESC, up_name ASC
                     """
                 ).fetchall()
             ]
-            group_summary = conn.execute(
-                """
-                SELECT COUNT(*) AS group_parts,
-                       COALESCE(SUM(line_count), 0) AS group_lines
-                  FROM videos
-                 WHERE subtitle_status = 'ok'
-                   AND is_visible = 1
-                   AND scene_type = 'group'
-                """
-            ).fetchone()
-            date_range = conn.execute(
-                """
-                SELECT MIN(pub_date) AS min_date,
-                       MAX(pub_date) AS max_date
-                  FROM videos
-                 WHERE subtitle_status = 'ok'
-                   AND is_visible = 1
-                   AND pub_date != ''
-                """
-            ).fetchone()
-            if not date_range or not date_range["min_date"]:
-                date_range = conn.execute(
-                    "SELECT MIN(pub_date) AS min_date, MAX(pub_date) AS max_date "
-                    "FROM videos WHERE pub_date != ''"
-                ).fetchone()
+            # 老字段仍按原始视频归属和总量返回，新字段按可见场次归属统计。
+            hidden = hidden_line_counts(conn)
+            members = {row["up_name"]: row for row in by_up}
+            for row in by_up:
+                row.update(visible_parts=0, visible_lines=0, solo_parts=0, solo_lines=0)
+            group_parts = group_lines = 0
+            live_dates = []
+            for part in conn.execute(
+                f"SELECT * FROM ({PART_METADATA_SQL}) WHERE is_visible = 1 AND subtitle_status = 'ok'"
+            ):
+                name = part["up_name"]
+                if name not in members:
+                    members[name] = dict(up_name=name, video_parts=0, ok_parts=0, subtitle_lines=0,
+                                         solo_parts=0, solo_lines=0, visible_parts=0, visible_lines=0)
+                    by_up.append(members[name])
+                member = members[name]
+                lines = max(0, part["line_count"] - hidden.get((part["bvid"], part["page"]), 0))
+                member["visible_parts"] += 1
+                member["visible_lines"] += lines
+                if part["live_date"]:
+                    live_dates.append(part["live_date"])
+                if part["scene_type"] == "group":
+                    group_parts += 1
+                    group_lines += lines
+                else:
+                    member["solo_parts"] += 1
+                    member["solo_lines"] += lines
+            sub_visible = sum(row["visible_lines"] for row in by_up)
             latest_updated = conn.execute(
                 "SELECT MAX(updated_at) AS latest_updated_at FROM videos"
             ).fetchone()
@@ -587,15 +613,15 @@ class CorpusDB:
             "video_parts_ok": video_ok,
             "subtitles_total": sub_total,
             "subtitles_visible": sub_visible,
-            "date_min": date_range["min_date"] if date_range else None,
-            "date_max": date_range["max_date"] if date_range else None,
+            "date_min": min(live_dates, default=None),
+            "date_max": max(live_dates, default=None),
             "latest_updated_at": (
                 latest_updated["latest_updated_at"] if latest_updated else None
             ),
             "latest_video": latest_video,
             "by_up": by_up,
-            "group_parts": int(group_summary["group_parts"] or 0) if group_summary else 0,
-            "group_lines": int(group_summary["group_lines"] or 0) if group_summary else 0,
+            "group_parts": group_parts,
+            "group_lines": group_lines,
         }
 
     def update_part_scene_type(

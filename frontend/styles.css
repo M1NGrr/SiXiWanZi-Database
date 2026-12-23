@@ -112,6 +112,7 @@ dialog::backdrop{background:#17141066}
 .cap{position:sticky;top:0;z-index:1;background:#fff;border-bottom:1px solid;padding:20px 0 16px;margin-bottom:23px}
 h3{font-size:23px;letter-spacing:.06em}.cap button{font-size:28px;width:40px;line-height:40px;margin-right:-8px}
 #options{font-size:14px}.choices{margin:10px 0 23px}
+#speakerLabel small{display:block;margin-top:5px;color:var(--gray);font-size:12px;line-height:1.6}
 .choices [aria-pressed=true]{background:color-mix(in srgb,var(--tone) 36%,white);box-shadow:inset 0 -3px var(--tone)}
 #options label{display:block;flex:1;min-width:0}
 #options input{display:block;border:1px solid;width:100%;height:44px;margin-top:9px;padding:0 10px;background:#fff}
@@ -430,6 +431,10 @@ footer{font-size:12px}.tools{max-width:210px}
 .missing a{display:block;background:var(--ink);color:var(--paper);padding:10px 18px;margin:22px auto 0;width:fit-content}
 .empty h3{font-size:23px;color:var(--ink);margin-bottom:7px}
 .empty button{margin:22px 5px 0;color:var(--ink)}
+.search-error{background:var(--base);border:1px solid var(--hair);overflow-wrap:anywhere}
+.search-error button{min-height:40px;border-color:var(--ink)}
+.search-error [data-retry]{background:var(--ink);color:var(--base)}
+#results .search-error [data-retry]:is(:hover,:focus-visible){background:var(--tint);color:var(--ink)}
 #pager{margin:32px auto 0;gap:22px;justify-content:center;flex-wrap:wrap}
 #pager>div,#pageForm{gap:5px}
 #pager button{padding:0 10px;min-width:34px}
@@ -505,7 +510,7 @@ footer{font-size:12px}.tools{max-width:210px}
 :is(#results,#contextModal) .muted .voice:before{background:none;border:1px solid currentColor;box-sizing:border-box}
 @media(max-width:740px){#results .ops button{min-height:32px}#results .line{row-gap:4px}.jump{min-height:30px}}
 #timelineBack{padding:8px 15px;border:1px solid var(--stroke);background:var(--base);font-size:14px;align-self:center;overflow-wrap:anywhere;max-width:100%}
-#timelineBack:hover,#contextModal [data-close]:hover,.sync-bar :is(button,a):hover,.seek-tools button:enabled:hover{color:var(--base);background:var(--ink)}
+#timelineBack:hover,#contextModal [data-close]:hover,.sync-bar :is(button:enabled,a):hover,.seek-tools button:enabled:hover{color:var(--base);background:var(--ink)}
 #contextModal{width:min(1240px,94vw);height:min(82svh,760px);padding:0;overflow:hidden;background:var(--base);border-color:var(--stroke);font-size:13px}
 #contextModal[open]{display:grid;grid-template-rows:auto minmax(0,1fr)}
 #contextModal [hidden]{display:none}
@@ -545,13 +550,16 @@ footer{font-size:12px}.tools{max-width:210px}
 .playback-label span{font:600 10px Arial;letter-spacing:.17em}
 #playerBox{width:100%;aspect-ratio:16/9;background:#131315;position:relative}
 #playerBox:empty{display:grid;place-items:center;color:#efefed}
-#playerBox:empty:before{content:"当前离线 · 联网后点台词重试"}
+#playerBox:empty:before{content:"播放器未启动"}
 #playerBox iframe{display:block;width:100%;height:100%;position:absolute;inset:0;border:0}
 .sync-bar{justify-content:space-between;flex-wrap:wrap;gap:10px 4px;padding:16px 0 10px}
-#follow{gap:6px}
-#follow[aria-checked=false]{color:var(--soft);border-style:dashed}
-#follow:before{content:"";background:transparent;width:8px;height:8px;border:1px solid;border-radius:50%}
-#follow[aria-checked=true]:before{background:var(--tone);border-color:#0002}
+#follow{gap:7px;font-weight:600}
+#follow:disabled{color:var(--soft);cursor:default;border-style:dashed}
+#follow:enabled:before{content:"";height:10px;width:3px;border-inline:3px solid;box-sizing:content-box}
+#follow:enabled[aria-pressed=true]{background:var(--ink);color:var(--base)}
+#follow:enabled[aria-pressed=true]:before{width:0;height:0;border:5px solid transparent;border-left:8px solid currentColor;border-right:0}
+#follow:enabled[aria-pressed=true]:hover{background:var(--tint);color:var(--ink)}
+#follow[aria-pressed=true]+#syncTime{font-weight:700;text-decoration:underline;text-underline-offset:4px}
 #syncTime{margin-left:10px;font:13px var(--mono)}
 .sync-help,#playStatus{font-size:12px;line-height:1.65;color:var(--soft)}
 #playStatus:not(:empty){margin-top:5px;color:var(--ink)}

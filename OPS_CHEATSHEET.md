@@ -3,7 +3,7 @@
 > **维护约定（自动同步更新）**：凡在本仓库新增、修改或删除任何本地运维脚本、增量同步逻辑、转录/声纹/纠错脚本、CLI 子命令或定时任务参数时，**必须同步更新本文件**，确保文档与当前主线代码保持一致。  
 > **声纹专项核对基线**：2026-12-22 · Guard v2、缓存重判、覆盖接口与轻量补丁见 5.4。
 > **后台校对台核对基线**：2026-12-23 · `/admin`（`/debug`）已合并为统一「字幕检索与校对」3 模式（`改字幕 / 分句`、`改声纹`、`已锁定统览`）并支持 `speaker_name` / `speaker_mismatch` / `lock_filter` 组合筛选，见 6.3。
-> **公开前端核对基线**：2026-12-23 · 公开首页（`/`）已正式升级为三层日系画报风纯静态前端（`frontend/` + `frontend/images/*.webp`，浅色/暗黑双模式、按场次聚合/逐条/全场时间轴、2,500+ 场次本地联想、上下文视频对照弹窗与流式 CSV 导出），已完成单场 `session_id` 索引预解析与 `EXISTS` FTS5 探查优化（云端全部分 P 检索 `<30ms`），只读接口契约见 6.3 与 `frontend/README.md`。
+> **公开前端核对基线**：2026-12-23 · 已核对逐条、聚合、全场时间轴与 CSV 的开播日、场次归属和可见性；FTS5 按检索范围分流（单场按分 P rowid 范围查询，无相关 `EXISTS` 子查询），并为只读检索挂载 SQLite `set_progress_handler` 超时熔断（默认 `ZJ_SEARCH_TIMEOUT_SEC=15`、`ZJ_EXPORT_TIMEOUT_SEC=45`，超时中断底层 C 线程并返回 HTTP `504`）。见 6.3 与 `frontend/README.md`。
 > **最后核对基线**：`main` @ `2026-12-23`（已完成仓库冗余/退役/测试残留代码清理：移除退役 v1 声纹校准与旧版迁徙脚本 `calibrate_voiceprint.py` / `upgrade_voiceprints.py`、旧版 v1 声纹分类与死代码、生产 CLI 测试子命令 `seed-demo`、`sync_to_cloud.ps1` 旧直写主库分支与 `run_qwen3_correction.ps1` 退役 `-Shards` 多进程分支；涵盖正式域名 HTTPS、云端启停开关 `sixiwanzi-site`、多源增量同步框架、全局直播场次映射索引、单视频补录分 P 级两层查重、AST 歌曲区间持久化与 L1/L2/L2.5 歌单挖掘工具链、Guard v2 声纹与三层画报风公开前端）  
 > **运行环境前提**：
 > - 所有命令默认在项目根目录 `C:\Users\M1NG\.t3\projects\project` 的 **Windows PowerShell 5.1** 中执行（命令串联用 `;`，**不使用 `&&` / `||`**）。
@@ -33,7 +33,7 @@
 | **错词挖掘/巡检** | `scripts/mine_correction_rules.py` | 全库 SQLite 只读同音错词挖掘 + 人工校对历史（`subtitle_edits`）AI 错词巡检打包（`--ai-audit`） | `.venv` | 否（纯只读） | 否 |
 | **场次映射** | `sixiwanzi_corpus/sessions.py`（`run.py rebuild-sessions` / `assign-session`） | 全局直播场次映射索引（`live_sessions` + `session_video_segments` + 扁平只读视图 `v_session_manifest`），支持跨 BV 同场归档、单 BV 拆多场、增量自动归类、人工加锁与差量热同步上云 | `.venv` | 是（`--dry-run` 只读） | 否 |
 | **统一 CLI** | `sixiwanzi_corpus/cli.py`（`run.py`） | 全功能 CLI 入口（登录、元信息抓取、声纹、场次映射、纠错、索引优化、检索、可见性、本地 Web/校对台） | `.venv` | 视子命令 | 仅声纹/补录 |
-| **公开前端与只读 API** | `frontend/`（含 `images/*.webp`）+ `backend/routers/public.py` + `sixiwanzi_corpus/search.py` | 三层日系画报风公开检索站（浅色/深色双模式、按场次聚合 `/search/grouped`、全量场次目录 `/sessions/catalog`、单场分段 `/sessions/{id}`、`session_id` 索引预解析防全表扫描、流式导出 `/search/export` CSV、上下文视频对照弹窗与可选全库下载/评论区链接） | `.venv` / 静态托管 | 否（严格只读） | 否 |
+| **公开前端与只读 API** | `frontend/`（含 `images/*.webp`）+ `backend/routers/public.py` + `sixiwanzi_corpus/search.py` | 三层日系画报风公开检索站（浅色/深色双模式、按场次聚合 `/search/grouped`、全量场次目录 `/sessions/catalog`、单场分段 `/sessions/{id}`、场次元数据与分 P rowid 范围检索、流式导出 `/search/export` CSV、上下文视频对照弹窗与可选全库下载/评论区链接） | `.venv` / 静态托管 | 否（严格只读） | 否 |
 | **云端同步** | `scripts/sync_to_cloud.ps1` / `scripts/deploy_code_only.ps1` | 本地主库纯差量热同步上云（已接入 `auto_sync.ps1` 阶段 4，支持 `-ChunkParts 200` / `-NonInteractive`；`-SyncOnly` 保留兼容开关）/ 仅发布代码与公告 | `.venv` / SSH | 本地只读 + 云端热写 | 否 |
 | **云端开关** | 云主机 `/usr/local/bin/sixiwanzi-site` | 一键切换云端 Nginx 公网 HTTPS 开放（`open`）、防爬闭站（`close`，80 断连 `444` / 443 拒绝 TLS 握手，不影响 SSH 同步）与状态查询（`status`） | 云端 SSH | 否 | 否 |
 
@@ -435,6 +435,9 @@ $env:PYTHONIOENCODING = "utf-8"
 - **项目位置**：`backend/app.py` + `backend/routers/admin.py` + `backend/debug_console.html`（通过 `run.py serve` 启动，使用 `.venv`）
 - **作用与内容**：启动本地 FastAPI 后端与前端界面：
   - 公开检索页：`http://127.0.0.1:8000/`（三层日系画报风纯静态站点，FastAPI 自动挂载 `/images`、`/styles.css`、`/app.js`、`/config.js`；使用说明中的「全库下载」与「B站视频评论区」直链可在 `frontend/config.js` 的 `FULL_DB_DOWNLOAD_URL` / `FEEDBACK_VIDEO_URL` 或环境变量 `ZJ_FULL_DB_DOWNLOAD_URL` / `ZJ_FEEDBACK_VIDEO_URL` 中按需配置）
+  - 逐条、聚合、展开与 CSV 先按场次的开播日、成员及 `scene_type` 筛分 P，空开播日回退至投稿日，未映射分 P 回退至视频归属与 BV。按 `session_id` 计场，场内依播放顺序排列。单场、单 BV 或不超过 32 个分 P 时，FTS5 限定各分 P 的 `MIN(id)..MAX(id)`，再核对 `(bvid,page)`。宽范围按命中汇总，低频复用明细，高频仅重读当前页分 P。
+  - 成员按回放归属筛选（含该主播直播间团播），团播单选只看团播，多选取并集，五项全选归一为「全部」（不传 `up_name`）。「已识别主播」使用 `speaker_source=host_verified`，含混音，排除无关音轨与未识别片段。旧 `host` 保留未识别。首页成员看 `visible_lines`，隐藏分 P 上下文返回 404。
+  - 只读验收使用 SQLite URI `mode=ro` 和 `PRAGMA query_only=ON`。2026-12-23 本地快照共 6,596,682 句可见字幕。开播日 `2026-12-20` 为 3 场 9,577 句，`2024-12-31` 团播为 4 场 25,893 句，次日团播为 0。三组逐条、聚合与 CSV 计数一致。
   - 本地后台人工校对与运维台：`http://127.0.0.1:8000/admin`（等价路由 `/debug`、`/ui`；云端公网模式已彻底禁用）
   - 「字幕检索与校对」分为「改字幕 / 分句」「改声纹」「已锁定统览」。例如在恬豆场次点「时间轴校对」后，点「当前标注成员」中的「又一」查找该成员的全部标注，或点「串声排查」找出所有已标注为其他成员的字幕。核对上下文后可批量改来源。
   - 本地核对接口 `GET /api/v1/admin/review/candidates` 支持 `mode=all&bvid=…&speaker_name=又一&include_locked=true`（成员可用逗号分隔），改用 `speaker_mismatch=true` 可排除空标注和本场 UP。组合筛选默认排除声纹锁，相似度留空不限；灰色边界预设为 0.40～0.56 或混音。锁定统览用 `mode=locked&lock_filter=any|content|speaker|both`，两种单锁筛选均排除双锁。

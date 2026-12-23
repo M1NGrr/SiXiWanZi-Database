@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 from pathlib import Path
 from typing import Any, Dict, List
@@ -3783,6 +3785,260 @@ def test_public_editorial_session_grouped_search_and_csv_export(tmp_path: Path) 
     assert "17点场" in "\n".join(csv_lines)
     assert "19点场" in "\n".join(csv_lines)
     assert "https://www.bilibili.com/video/BV1ED000001A/?t=60" in "\n".join(csv_lines)
+
+
+@pytest.fixture
+def public_search_db(tmp_path: Path) -> CorpusDB:
+    """跨年同场 A1+B2，A2 另开一场，A3 尚未映射。C1 整 P 隐藏。"""
+    db = CorpusDB(tmp_path / "public_search.db")
+    db.init_db()
+    labels = ("host", "mixed", "unknown", "external")
+
+    def add(bv, page, indices, owner="又一", scene="solo"):
+        meta = dict(bvid=bv, page=page, up_name=owner, pub_date="2025-01-01")
+        db.save_video_and_subtitles(
+            VideoRecord(**meta, title=f"回放{bv}", subtitle_status="ok", duration_sec=100,
+                        scene_type=scene, is_visible=int(bv != "C")),
+            [
+                SubtitleRow(**meta, start_sec=i * 10, end_sec=i * 10 + 2,
+                            content=f"谢谢{bv}{page}第{i}句" + ("家宝男四喜丸子" if i == 2 else ""),
+                            speaker_label=labels[i % 4], speaker_name=owner)
+                for i in indices
+            ],
+        )
+
+    add("A", 1, [0, 1, 3, 4, 5, 6, 7])
+    add("B", 2, range(4), "沐霂", "group")
+    add("A", 2, range(4))
+    add("A", 3, range(4))
+    add("C", 1, range(4))
+    add("A", 1, [2])  # 模拟重分句，id 区间夹有其他 BV 及同 BV 的不同 P
+    with db.session() as conn:
+        conn.executemany(
+            """INSERT INTO live_sessions
+               (session_id, up_name, live_date, live_start_time, session_title, scene_type)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            [("year", "又一", "2024-12-31", "2024-12-31 21:00:00", "跨年", "group"),
+             ("solo", "恬豆", "2025-01-01", "2025-01-01 11:00:00", "新年", "solo")],
+        )
+        conn.executemany(
+            "INSERT INTO session_video_segments(bvid, page, session_id, segment_order) VALUES (?,?,?,?)",
+            [("A", 1, "year", 1), ("B", 2, "year", 2), ("A", 2, "solo", 1)],
+        )
+        conn.execute("UPDATE subtitles SET is_visible = 0 WHERE bvid = 'A' AND page = 3 AND start_sec = 10")
+        # 视频已隐藏但字幕仍可见，公开接口必须同时检查两层标记。
+        conn.execute("UPDATE subtitles SET is_visible = 1 WHERE bvid = 'C'")
+    return db
+
+
+def test_public_live_day_group_and_csv(public_search_db):
+    svc = SearchService(public_search_db)
+    for date, n in [("2024-12-31", 12), ("2025-01-01", 0)]:
+        req = SearchQuery(date_from=date, date_to=date, up_names=["团播"])
+        flat = svc.search(req)
+        grouped = svc.search_grouped(req)
+        total, truncated, chunks = svc.export_csv_chunks(req)
+        rows = list(csv.DictReader(io.StringIO(b"".join(chunks).decode("utf-8-sig"))))
+        assert flat["totals"] == grouped["totals"] == {"lines": n, "sessions": int(n > 0)}
+        assert not truncated and total == len(rows) == n
+        assert [x["字幕内容"] for x in rows] == [x["content"] for x in flat["items"]]
+        if n:
+            assert grouped["groups"][0]["samples"]
+            assert {r["直播时间"] for r in rows} == {"2024-12-31 21:00"}
+            assert {r["主播"] for r in rows} == {"又一（团播）"}
+            assert {r["直播场次"] for r in rows} == {"跨年"}
+            assert {r["scene_type"] for r in flat["items"]} == {"group"}
+            assert {r["pub_date"] for r in flat["items"]} == {"2025-01-01"}
+            assert {r["live_date"] for r in flat["items"]} == {date}
+            assert [r["发言人"] for r in rows].count("未识别") == 3
+            assert rows[-1]["B站跳转链接"].endswith("/B/?p=2&t=30")
+    assert svc.search(SearchQuery(up_names=["又一"]))["totals"]["lines"] == 15
+    assert svc.search(SearchQuery(up_names=["恬豆", "团播"]))["totals"]["lines"] == 16
+    assert svc.search(SearchQuery(scene_type="group", up_names=["又一"]))["totals"]["lines"] == 12
+    assert svc.search(SearchQuery(scene_type="solo", up_names=["又一"]))["totals"]["lines"] == 3
+
+
+@pytest.mark.parametrize(("source", "count", "labels"), [
+    ("all", 12, {"host", "mixed", "unknown", "external"}),
+    ("host", 9, {"host", "mixed", "unknown"}),
+    ("host_verified", 6, {"host", "mixed"}),
+    ("unknown", 3, {"unknown"}),
+    ("external", 3, {"external"}),
+])
+def test_public_voice_sources(public_search_db, source, count, labels):
+    client = TestClient(create_app(db_path=public_search_db.db_path, enable_admin=False))
+    params = {"session_id": "year", "speaker_source": source, "q": "谢谢"}
+    flat = client.get("/api/v1/search", params=params).json()
+    groups = client.get("/api/v1/search/grouped", params=params).json()
+    csv_response = client.get("/api/v1/search/export", params=params)
+    assert flat["totals"] == groups["totals"] == {"lines": count, "sessions": 1}
+    assert {r["speaker_label"] for r in flat["items"]} == labels
+    assert {r["speaker_label"] for r in groups["groups"][0]["samples"]} <= labels
+    assert csv_response.headers["X-Export-Count"] == str(count)
+    assert ("未识别" in csv_response.text) == ("unknown" in labels)
+    params.update(bvid="B", part_page=2)
+    part = client.get("/api/v1/search/grouped", params=params).json()["groups"][0]
+    assert part["hit_count"] == count // 3
+    assert all(x["bvid"] == "B" and x["page"] == 2 for x in part["samples"])
+
+
+def test_public_session_counts_order_and_fallback(public_search_db):
+    svc = SearchService(public_search_db)
+    for bv, lines, sessions in [(None, 9, 3), ("A", 7, 3), ("B", 2, 1)]:
+        req = SearchQuery(bvid=bv, speaker_source="host_verified", sort="date_asc")
+        flat, grouped = svc.search(req), svc.search_grouped(req)
+        assert flat["totals"] == grouped["totals"] == {"lines": lines, "sessions": sessions}
+        assert flat["items"][0]["session_id"] == "year"
+    assert svc.search(SearchQuery())["items"][0]["session_id"] == "solo"
+    assert svc.search(SearchQuery(session_id="year", bvid="A", part_page=2))["totals"]["lines"] == 0
+    fallback = svc.get_session_detail("A")
+    assert fallback["total_lines"] == 3 and fallback["page"] == 3
+    assert [p["page"] for p in fallback["parts"]] == [3]
+    assert svc.get_session_detail("B") is None
+    items = svc.search(SearchQuery(session_id="A"))["items"]
+    assert [r["page"] for r in items] == [3] * 3
+    assert {r["live_date"] for r in items} == {"2025-01-01"}
+    assert [p["video_url"].split("/video/")[1] for p in svc.get_session_detail("year")["parts"]] == [
+        "A/", "B/?p=2"
+    ]
+
+
+@pytest.mark.parametrize("sample_size", [1, 2, 3, 10])
+def test_public_sample_sizes_and_order(public_search_db, sample_size):
+    svc = SearchService(public_search_db)
+    req = SearchQuery(session_id="year", q="谢谢")
+    lines = svc.search(req)["items"]
+    samples = svc.search_grouped(req, sample_size=sample_size)["groups"][0]["samples"]
+    ids = [r["id"] for r in lines]
+    positions = [ids.index(x["id"]) for x in samples]
+    assert len(set(positions)) == sample_size
+    assert positions == sorted(positions) and positions[0] == 0
+    if sample_size > 1:
+        assert positions[-1] == 11
+    assert [x["start_sec"] for x in lines[:8]] == list(range(0, 80, 10))
+
+
+def test_public_fts_range_gaps_fuzzy_and_high_frequency(public_search_db, monkeypatch):
+    from sixiwanzi_corpus import search
+
+    svc = SearchService(public_search_db)
+    for word, fuzzy, n in [("家宝男", False, 1), ("四禧丸子", False, 0),
+                           ("四禧丸子", True, 1), ("谢谢", False, 8)]:
+        req = SearchQuery(q=word, fuzzy=fuzzy, session_id="year", bvid="A", part_page=1)
+        flat, grouped = svc.search(req), svc.search_grouped(req)
+        assert flat["totals"] == grouped["totals"] == {"lines": n, "sessions": int(n > 0)}
+        assert all(r["bvid"] == "A" and r["page"] == 1 for r in flat["items"])
+    # 在小型测试库强制走全库扫描和高频分流，核对复用命中、二次范围读取与分页。
+    monkeypatch.setattr(search, "_PART_LIMIT", 1)
+    req = SearchQuery(q="谢谢", sort="date_asc")
+    reference = svc.search(req)["items"]
+    assert len(reference) == 19
+    monkeypatch.setattr(search, "_HIT_LIMIT", 2)
+    assert svc.search(req)["items"] == reference
+    assert svc.search(SearchQuery(q="谢谢", sort="date_asc", offset=7, limit=3))["items"] == reference[7:10]
+    groups = svc.search_grouped(SearchQuery(q="谢谢", sort="hits_desc"))["groups"]
+    assert [(g["session_id"], g["hit_count"]) for g in groups] == [("year", 12), ("solo", 4), ("A", 3)]
+    assert all(len(g["samples"]) == 3 for g in groups)
+    assert svc.search(SearchQuery(session_id="year", q="谢谢"))["items"] == reference[:12]
+    assert svc.search(SearchQuery())["totals"] == {"lines": 19, "sessions": 3}
+    ranked = svc.search(SearchQuery(q="谢谢", sort="relevance"))["items"]
+    assert svc.search(SearchQuery(q="谢谢", sort="relevance", limit=3, offset=2))["items"] == ranked[2:5]
+    total, truncated, chunks = svc.export_csv_chunks(SearchQuery(q="谢谢", sort="relevance"), max_rows=3)
+    assert total == 19 and truncated
+    rows = list(csv.DictReader(io.StringIO(b"".join(chunks).decode("utf-8-sig"))))
+    assert [x["字幕内容"] for x in rows] == [x["content"] for x in ranked[:3]]
+
+
+def test_public_visibility_window_and_member_stats(public_search_db):
+    svc = SearchService(public_search_db)
+    client = TestClient(create_app(db_path=public_search_db.db_path, enable_admin=False))
+    assert client.get("/api/v1/videos/C/subtitles").status_code == 404
+    assert client.get("/api/v1/videos/missing/subtitles").status_code == 404
+    assert svc.get_subtitle_window("C") is None
+    assert svc.get_subtitle_window("C", include_hidden=True)["count"] == 4
+    assert svc.get_subtitle_window("A")["video"]["scene_type"] == "group"
+    assert svc.get_subtitle_window("A", 3)["count"] == 3
+    items = svc.search(SearchQuery(session_id="A", context_lines=3))["items"]
+    assert [x["start_sec"] for x in items[0]["context_after"]] == [20, 30]
+    assert [x["start_sec"] for x in items[1]["context_before"]] == [0]
+    stats = client.get("/api/v1/stats").json()
+    visible = {x["up_name"]: x["visible_lines"] for x in stats["by_up"]}
+    assert visible == {"又一": 15, "恬豆": 4, "沐霂": 0}
+    assert sum(visible.values()) == stats["subtitles_visible"] == 19
+    assert stats["group_lines"] == 12 and stats["date_min"] == "2024-12-31"
+
+
+def test_public_csv_truncation_headers(public_search_db):
+    with public_search_db.session() as conn:
+        conn.execute("""
+            WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 50001)
+            INSERT INTO subtitles(bvid, page, up_name, pub_date, start_sec, end_sec, content, content_fts)
+            SELECT 'A', 2, '又一', '2025-01-01', 100+i, 101+i, '谢谢', '谢 谢' FROM n
+        """)
+        conn.execute("UPDATE videos SET line_count = 50005 WHERE bvid = 'A' AND page = 2")
+    client = TestClient(create_app(db_path=public_search_db.db_path, enable_admin=False))
+    response = client.get("/api/v1/search/export", params={"session_id": "solo", "q": "谢谢"})
+    assert response.headers["X-Export-Total"] == "50005"
+    assert response.headers["X-Export-Count"] == "50000"
+    assert response.headers["X-Export-Truncated"] == "1"
+    assert len(response.content.splitlines()) == 50001
+
+
+def test_public_frontend_search_contract():
+    root = Path(__file__).resolve().parents[1] / "frontend"
+    html, js, css = [(root / name).read_text(encoding="utf-8") for name in ("index.html", "app.js", "styles.css")]
+    assert "成员按回放归属筛选（含该主播直播间团播）" in html
+    assert "含混音，排除无关音轨与未识别片段" in html
+    assert "仅主播原声" not in html + js
+    assert "['all', 'host_verified', 'external']" in js
+    assert "['全部', '已识别主播', '无关音轨']" in js
+    assert "if (lab === 'unknown') return '未识别'" in js
+    assert "lab === 'unknown' || lab === 'external' ? 'transparent'" in js
+    assert "normalizeSelection(all(" in js and "normalizeSelection(values.selected" in js
+    assert "info.visible_lines ??" in js and "originalLink(partObj)" in js and "从首段播放 ↗" in js
+    assert "B 站嵌入播放器无法同步暂停状态" in html
+    assert "暂停字幕计时" in js and "继续字幕计时" in js and "c.manualPaused" in js
+    assert 'id="follow" type="button" aria-pressed="false"' in html
+    assert "#follow:enabled[aria-pressed=true]" in css and ".search-error" in css
+    assert "data-retry" in js and "改用逐条视图" in js
+    assert js.index("resetResults(actualMode)") < js.index("await fetch(apiUrl(endpoint")
+    assert "renderControls(mode);" in js and "signal.aborted" in js
+    assert "state.sort === 2) state.sort = 0" in js
+
+
+def test_public_search_timeout_progress_handler_and_http_504(public_search_db, monkeypatch):
+    from sixiwanzi_corpus import search as search_mod
+
+    # 1. 验证底层 _query_timeout 能真正通过 SQLite progress handler 中断长查询并清理回调
+    with public_search_db.session() as conn:
+        with pytest.raises(search_mod.SearchTimeoutError, match="检索超时"):
+            with search_mod._query_timeout(conn, 0.001, step=10):
+                conn.execute(
+                    "WITH RECURSIVE c(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM c WHERE n < 2000000) "
+                    "SELECT COUNT(*) FROM c"
+                ).fetchone()
+        # 退出上下文后必须清除 progress handler，后续查询立即可用
+        assert conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0] > 0
+
+    # 2. 验证公开接口在触发 SearchTimeoutError 时统一返回 HTTP 504 JSON，不留僵尸线程
+    monkeypatch.setattr(search_mod, "_PROGRESS_HANDLER_STEP", 1)
+    monkeypatch.setenv("ZJ_SEARCH_TIMEOUT_SEC", "1.0")
+    monkeypatch.setenv("ZJ_EXPORT_TIMEOUT_SEC", "1.0")
+
+    client = TestClient(create_app(db_path=public_search_db.db_path, enable_admin=False))
+
+    for url in ("/api/v1/search", "/api/v1/search/grouped", "/api/v1/search/export"):
+        ticks = iter([0.0, 100.0])
+        monkeypatch.setattr(search_mod, "_monotonic", lambda t=ticks: next(t, 100.0))
+        res = client.get(url, params={"q": "谢谢"})
+        assert res.status_code == 504, url
+        assert "检索超时" in res.json()["detail"]
+
+    # 3. 验证环境变量设为 0 时关闭熔断限制，查询正常返回 200
+    monkeypatch.setenv("ZJ_SEARCH_TIMEOUT_SEC", "0")
+    r_ok = client.get("/api/v1/search", params={"q": "谢谢"})
+    assert r_ok.status_code == 200
+    assert r_ok.json()["totals"]["lines"] == 19
 
 
 def test_guard_safe_slicing_and_buckets():
