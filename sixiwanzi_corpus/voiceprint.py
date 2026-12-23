@@ -885,14 +885,16 @@ def list_voiceprint_targets(
     return targets
 
 
-FEATURE_VERSION = "v2_campplus"
+FEATURE_VERSION = "v2_1_campplus"
+CACHE_DIR_VERSION = "v2_campplus"
+COMPATIBLE_FEATURE_VERSIONS = frozenset({"v2_campplus", "v2_1_campplus"})
 
 
 def _safe_slice(mono, sr, rows, i):
-    """限制补帧边界，按 20ms RMS 裁剪并保留 80ms 上下文。"""
+    """限制补帧边界，按 20ms RMS 裁剪并保留 80ms 上下文；<0.4s 同样允许在邻句空闲间隙内有界扩展。"""
     np = _require_numpy()
     s, e = (round(rows[i][k] * sr) for k in ("start_sec", "end_sec"))
-    pad = max(0, (round(1.4 * sr) - (e - s)) // 2) if e - s >= .4 * sr else 0
+    pad = max(0, (round(1.4 * sr) - (e - s)) // 2)
     lo = max(0, s - pad, round(rows[i-1]["end_sec"] * sr) if i else 0)
     hi = min(len(mono), e + pad, round(rows[i+1]["start_sec"] * sr) if i+1 < len(rows) else len(mono))
     raw = mono[max(lo, s):max(0, min(hi, e))]
@@ -985,7 +987,7 @@ def _file_sha(path):
 def _cache_path(bvid, page):
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", bvid):
         raise ValueError("无效的声纹缓存标识")
-    root = Path(os.getenv("ZJ_SV_CACHE_DIR") or PROJECT_ROOT / "data/cache/voiceprint" / FEATURE_VERSION)
+    root = Path(os.getenv("ZJ_SV_CACHE_DIR") or PROJECT_ROOT / "data/cache/voiceprint" / CACHE_DIR_VERSION)
     return root / f"{bvid}_p{int(page)}.npz"
 
 
@@ -1015,11 +1017,12 @@ class VoiceprintCacheMiss(ValueError):
     """缓存缺失、过期或损坏，不能直接重判。"""
 
 
-def _read_cache(path, rows, model_sha, dim):
+def _read_cache_with_version(path, rows, model_sha, dim):
     np = _require_numpy()
     try:
         info = json.loads(path.with_suffix(".json").read_text(encoding="utf8"))
-        if (info["feature_version"] != FEATURE_VERSION or info["subtitle_digest"] != _timeline(rows)
+        feat_ver = info["feature_version"]
+        if (feat_ver not in COMPATIBLE_FEATURE_VERSIONS or info["subtitle_digest"] != _timeline(rows)
                 or len(info["sub_ids"]) != len(rows) or info["model_sha"] != model_sha):
             raise ValueError("版本、模型或字幕时间轴不匹配")
         with path.open("rb") as f:
@@ -1034,9 +1037,14 @@ def _read_cache(path, rows, model_sha, dim):
                 or (data["wi"] < 0).any() or (data["wi"] >= n).any()
                 or not all(np.isfinite(a).all() for a in data.values())):
             raise ValueError("缓存数组无效")
-        return data
+        return data, feat_ver
     except (OSError, ValueError, KeyError, TypeError, EOFError, BadZipFile) as exc:
         raise VoiceprintCacheMiss(f"声纹缓存不可用: {exc}") from exc
+
+
+def _read_cache(path, rows, model_sha, dim):
+    data, _ = _read_cache_with_version(path, rows, model_sha, dim)
+    return data
 
 
 def _revision_time():
@@ -1057,7 +1065,10 @@ def _part_rows(conn, bvid, page):
     ).fetchall()
 
 
-def _save_decisions(db, conn, bvid, page, rows, features, names, mat, owners, thrs, song_updates=None):
+def _save_decisions(
+    db, conn, bvid, page, rows, features, names, mat, owners, thrs,
+    song_updates=None, *, feature_version=None,
+):
     from .voiceprint_guard import decide
     np = _require_numpy()
     vid = db.get_video(bvid, page, connection=conn)
@@ -1066,7 +1077,11 @@ def _save_decisions(db, conn, bvid, page, rows, features, names, mat, owners, th
     end = np.asarray([r["end_sec"] for r in rows])
     results, summary = decide(features, t, end, vid["up_name"], names, mat, owners, thrs,
                               meta.get("voiceprint_override") or {})
-    meta["voiceprint"] = {**(meta.get("voiceprint") or {}), **summary, "feature_version": FEATURE_VERSION}
+    meta["voiceprint"] = {
+        **(meta.get("voiceprint") or {}),
+        **summary,
+        "feature_version": feature_version or FEATURE_VERSION,
+    }
     song_count = 0
     for iv in meta.get("song_intervals") or []:
         if isinstance(iv, dict) and song_updates:
@@ -1118,8 +1133,11 @@ def rescore_part_from_cache(db, bvid, page, *, voiceprints_path=DEFAULT_VOICEPRI
         if connection is None:
             conn.execute("BEGIN IMMEDIATE")
         rows = _part_rows(conn, bvid, page)
-        data = _read_cache(_cache_path(bvid, page), rows, _file_sha(model_path), mat.shape[1])
-        result = _save_decisions(db, conn, bvid, page, rows, data, names, mat, owners, vp["thresholds"])
+        data, feat_ver = _read_cache_with_version(_cache_path(bvid, page), rows, _file_sha(model_path), mat.shape[1])
+        result = _save_decisions(
+            db, conn, bvid, page, rows, data, names, mat, owners, vp["thresholds"],
+            feature_version=feat_ver,
+        )
     result["elapsed_sec"] = round(time.perf_counter() - start, 4)
     return result
 

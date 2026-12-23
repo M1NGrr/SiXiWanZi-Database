@@ -1,7 +1,7 @@
 # 本地增量、转录与纠错运维速查表（OPS Cheatsheet）
 
 > **维护约定（自动同步更新）**：凡在本仓库新增、修改或删除任何本地运维脚本、增量同步逻辑、转录/声纹/纠错脚本、CLI 子命令或定时任务参数时，**必须同步更新本文件**，确保文档与当前主线代码保持一致。  
-> **声纹专项核对基线**：2026-12-22 · Guard v2、缓存重判、覆盖接口与轻量补丁见 5.4。
+> **声纹与分句专项核对基线**：2026-12-23 · Guard v2（含纯单播 `<=0.6s` 方案 F 短句平滑 + `_safe_slice` V2 短句有界扩展 `v2_1_campplus` 兼容读取历史 `v2_campplus` 缓存）、零下载缓存重判 `scripts/rescore_guard_cache.py`、分句器 `qwen_segmenter.py` 句内局部停顿保护与存量残尾修复 `scripts/repair_chopped_tails.py` 见 5.4 与 5.7。
 > **后台校对台核对基线**：2026-12-23 · `/admin`（`/debug`）已合并为统一「字幕检索与校对」3 模式（`改字幕 / 分句`、`改声纹`、`已锁定统览`）并支持 `speaker_name` / `speaker_mismatch` / `lock_filter` 组合筛选，见 6.3。
 > **公开前端核对基线**：2026-12-23 · 已核对逐条、聚合、全场时间轴与 CSV（最多 2,000 条，支持 `hits_desc` 按命中最多场次顺序导出）的开播日、场次归属和可见性；FTS5 按检索范围分流，并在 FastAPI `lifespan` 后台分层预热只读内存索引（`sixiwanzi_corpus/search_index.py`：分 P `rowid` 范围 + 64 KiB 分块 1-byte 声音与可见性索引，`PRAGMA data_version` 监视连接热失效），覆盖常规排序与 `relevance`（BM25 有界堆），消除全库高频词随机回表超时；全链路 SQL `LIKE` 通配符（`%`/`_`）已使用 `ESCAPE '!'` 严格转义，宽范围纯标点/纯符号查询快速返回 HTTP `400` 引导缩小范围（单场/单 BV/小范围保留字面检索）；为只读检索挂载 SQLite `set_progress_handler` 超时熔断（默认 `ZJ_SEARCH_TIMEOUT_SEC=15`、`ZJ_EXPORT_TIMEOUT_SEC=45`）；上下文窗口接口由后端同口径返回 `matched_ids`（多词 AND + 声音来源），站内返回完整恢复展开条数与视口锚点。见 6.3 与 `frontend/README.md`。
 > **最后核对基线**：`main` @ `2026-12-23`（已完成仓库冗余/退役/测试残留代码清理：移除退役 v1 声纹校准与旧版迁徙脚本 `calibrate_voiceprint.py` / `upgrade_voiceprints.py`、旧版 v1 声纹分类与死代码、生产 CLI 测试子命令 `seed-demo`、`sync_to_cloud.ps1` 旧直写主库分支与 `run_qwen3_correction.ps1` 退役 `-Shards` 多进程分支；涵盖正式域名 HTTPS、云端启停开关 `sixiwanzi-site`、多源增量同步框架、全局直播场次映射索引、单视频补录分 P 级两层查重、AST 歌曲区间持久化与 L1/L2/L2.5 歌单挖掘工具链、Guard v2 声纹与三层画报风公开前端）  
@@ -28,7 +28,8 @@
 | **歌曲清洗** | `scripts/clean_corpus_songs.py` | 存量语料库 AST 纯音乐幻觉与歌曲歌词批量物理清洗（支持断点续跑、`PAUSE_SONG` 优雅暂停与 `content_locked=1` 保护） | `.venv-qwen-asr` | 是 | 是 |
 | **歌曲挖掘** | `scripts/extract_song_candidates.py` | 双轨只读歌曲区间挖掘（新增量优先直读 `videos.extra_meta.song_intervals`，存量自动回退字幕空洞 + `song_clean.log`），导出前后报幕与空降链接 | `.venv` | 否（纯只读） | 否 |
 | **歌曲定名 L1/L2/L2.5** | `scripts/enrich_songs_l1_comments.py` / `scripts/l2_song_batcher.py` / `scripts/l25_zbackup_lyrics.py` | 漏斗 L1（B 站评论时间轴）、L2（紧凑分片子 Agent 报幕推理）与 L2.5（Z 盘清洗前冷备原始歌词 + 声纹真唱/播歌区分）及回写原表格 | `.venv` | 否（纯只读） | 否 |
-| **声纹与团播打标** | `sixiwanzi_corpus/voiceprint.py` + `sixiwanzi_corpus/voiceprint_guard.py`（`run.py score-voiceprints` / `set-voiceprint-override` / `enroll-voiceprint` / `tag-group-streams`） | Guard v2 开放集 CAM++ GPU 声纹打分（安全切片 + 软门控 + 25% 块外正锚点 + 仅单人外部场 Guest 竞争 + FP16 缓存重判 `--from-cache` + 存量续跑升级 `--upgrade-v2`）、场次人工覆盖、声纹模板提取，以及单播(`solo`)/团播(`group`)自动分类 | `.venv` | 是 | 打分占 GPU；缓存重判/重算团播零 GPU |
+| **声纹与团播打标** | `sixiwanzi_corpus/voiceprint.py` + `sixiwanzi_corpus/voiceprint_guard.py` + `scripts/rescore_guard_cache.py`（`run.py score-voiceprints` / `set-voiceprint-override` / `enroll-voiceprint` / `tag-group-streams`） | Guard v2 开放集 CAM++ GPU 声纹打分（含 `<0.4s` 有界扩展 `v2_1_campplus`、纯单播 `<=0.6s` 方案 F 短句平滑、25% 块外正锚点、仅单人外部场 Guest 竞争、FP16 缓存重判 `--from-cache` 与零下载批量重判 `rescore_guard_cache.py`）、场次人工覆盖、声纹模板提取与单播/团播分类 | `.venv` | 是 | 打分占 GPU；缓存重判/重算团播零 GPU |
+| **存量残尾修复** | `scripts/repair_chopped_tails.py` | 高精度离线修复 2026-11-29 分句器停顿预切 Bug 造成的拦腰截断残尾（四分支规则 + 跳过人工锁/校对历史 + JSON 无损回滚快照） | `.venv` | 仅 `--apply` / `--rollback` | 否 |
 | **纠错规则** | `config/correction_rules.json` + `sixiwanzi_corpus/normalizer.py`（`run.py normalize-corpus`） | v1.3 三层专有名词纠错引擎（FTS5 探针秒级扫描全库、跳过人工锁定行 `content_locked=1`） | `.venv` | 是（`--dry-run` 只读） | 否 |
 | **错词挖掘/巡检** | `scripts/mine_correction_rules.py` | 全库 SQLite 只读同音错词挖掘 + 人工校对历史（`subtitle_edits`）AI 错词巡检打包（`--ai-audit`） | `.venv` | 否（纯只读） | 否 |
 | **场次映射** | `sixiwanzi_corpus/sessions.py`（`run.py rebuild-sessions` / `assign-session`） | 全局直播场次映射索引（`live_sessions` + `session_video_segments` + 扁平只读视图 `v_session_manifest`），支持跨 BV 同场归档、单 BV 拆多场、增量自动归类、人工加锁与差量热同步上云 | `.venv` | 是（`--dry-run` 只读） | 否 |
@@ -251,16 +252,19 @@ Remove-Item -Force -ErrorAction SilentlyContinue data\tmp_asr\PAUSE_QWEN3
 
 ### 5.4 5-Prototype CAM++ GPU 声纹打分与模板校准
 
-#### Guard v2 本地重判与声纹补丁（2026-12-22 核对）
+#### Guard v2 本地重判与声纹补丁（2026-12-23 核对）
 
-- `sixiwanzi_corpus/voiceprint.py` 与 `sixiwanzi_corpus/voiceprint_guard.py` 共用邻句限界、20ms 能量裁剪、8.5s 连续分段和 4×5 静态原型。五分钟分块计算出场先验、块外正锚点和 75/25 融合分。仅单人外部场启用 Guest 否决。落库仍为静态余弦，保护逐句声纹锁及场景锁。仅音频推理会独立更新歌曲 `sv_*`，重判保留歌单。
-- 本地默认写入 `data/cache/voiceprint/v2_campplus/<bvid>_p<page>.npz` 与同名 JSON，`ZJ_SV_CACHE_DIR` 可直接指定缓存目录。清单含时间轴摘要、原字幕 ID、模型及向量校验值。缓存随本机保存，禁止提交或上云。`--from-cache` 命中时免下载，未命中将下载并推理；指定 BV 时可重判已完成分 P，批量重判已完成项需 `--force`。不希望触发音频下载时，用覆盖命令的 `--rescore`，未命中时只保存规则并报告 `cache_miss`。
+- `sixiwanzi_corpus/voiceprint.py` 与 `sixiwanzi_corpus/voiceprint_guard.py` 共用邻句限界（含 `<0.4s` 短句在邻句空闲间隙内有界扩展，`v2_1_campplus` 兼容读取历史 `v2_campplus` 缓存）、20ms 能量裁剪、8.5s 连续分段和 4×5 静态原型。五分钟分块计算出场先验、块外正锚点和 75/25 融合分。仅单人外部场启用 Guest 否决；纯单播（Guard `solo`）下额外启用方案 F 短句平滑（`<=0.6s`、`score>=0.38`、`gap>=0.025`、`p90>=0.01`、双侧强锚点 `<=1.5s` 且前后 5 句无竞争声源，统计写入 `extra_meta.voiceprint.short_smoothed`）。落库仍为静态余弦，保护逐句声纹锁及场景锁。仅音频推理会独立更新歌曲 `sv_*`，重判保留歌单。
+- **零下载批量重判脚本** `scripts/rescore_guard_cache.py`：仅读取本地缓存目录 `data/cache/voiceprint/v2_campplus/`，绝不触发 B 站音频下载；仅对未锁定字幕有实际变动的分 P 落库并更新 `updated_at`，避免冗余同步。
+- 本地默认写入 `data/cache/voiceprint/v2_campplus/<bvid>_p<page>.npz` 与同名 JSON，`ZJ_SV_CACHE_DIR` 可直接指定缓存目录。清单含时间轴摘要、原字幕 ID、模型及向量校验值。缓存随本机保存，禁止提交或上云。`--from-cache` 命中时免下载，未命中将下载并推理；指定 BV 时可重判已完成分 P，批量重判已完成项需 `--force`。不希望触发音频下载时，用覆盖命令的 `--rescore` 或 `scripts/rescore_guard_cache.py`，未命中时跳过不下载。
 - 私有管理接口 `backend/routers/admin.py` 仅在本地挂载。对 `/api/v1/admin/videos/{bvid}/{page}/voiceprint-override` 执行 GET 查看，POST 整体替换，例如 `{"confirmed_members":["恬豆"],"excluded_members":["梨安"],"disable_guest":false,"force_solo":false,"intervals":[{"start_sec":300,"end_sec":600,"disable_guest":true}],"note":"连麦","rescore":true}`。区间按句首左闭右开依次覆盖。`force_solo` 省略为自动，true 强制频道主单播，false 禁止推断纯单播。POST `{"clear":true,"rescore":true}` 撤销。规则位于 `videos.extra_meta.voiceprint_override`。
 - `sixiwanzi_corpus/sync_delta.py` 的轻量补丁只用于字幕、其他元数据及歌单已同步的两库。**先更新接收端代码**，旧版不识别轻量包。只传声纹、场景、覆盖规则和更新时间，锁定的目标声纹保留。核对 `parts_skipped_mismatch` 和 `mismatched_parts`，缺失或条数、时间、文本 SHA-1 不符时跳过该分 P，改走常规差量。不要对未解决的跳过项反复导出首批。
 - 前台状态看逐 P 输出及末尾 JSON，缓存命中标记为 `[CACHE]`。批量打分暂停、中止及恢复沿用下方 `PAUSE_SV`、Ctrl+C 和重跑命令。单次覆盖及补丁无暂停哨兵，Ctrl+C 中断未提交事务。缓存重判使用原筛选条件重新运行。
 
 ```powershell
 .\.venv\Scripts\python.exe run.py score-voiceprints --upgrade-v2 --limit 0
+.\.venv\Scripts\python.exe scripts\rescore_guard_cache.py --dry-run
+.\.venv\Scripts\python.exe scripts\rescore_guard_cache.py --apply
 .\.venv\Scripts\python.exe run.py score-voiceprints --bvid BV1xxxxxxxxx --page 1 --from-cache
 .\.venv\Scripts\python.exe run.py score-voiceprints --bvid BV1xxxxxxxxx --page 1 --force --no-cache
 .\.venv\Scripts\python.exe run.py set-voiceprint-override BV1xxxxxxxxx --page 1 --confirmed 恬豆 又一 --excluded 梨安 --disable-guest --rescore
@@ -372,6 +376,23 @@ $env:PYTHONIOENCODING = "utf-8"
 .\.venv\Scripts\python.exe scripts\l25_zbackup_lyrics.py prepare --chunk-size 185
 .\.venv\Scripts\python.exe scripts\l25_zbackup_lyrics.py status
 .\.venv\Scripts\python.exe scripts\l25_zbackup_lyrics.py merge
+```
+
+### 5.7 存量分句截断残尾离线修复（`scripts/repair_chopped_tails.py`）
+
+- **项目位置**：`scripts/repair_chopped_tails.py`（使用 `.venv`），配合增量源头修复 `sixiwanzi_corpus/qwen_segmenter.py`（`_split_text_on_acoustic_pauses` 改为按本句强标点边界统计左右局部字数，避免再切出「然后就忘｜了。」「棒棒｜糖。」）。
+- **作用与保护机制**：基于 2026-11-29 停顿预切 Bug 指纹（`1.49~2.55s` 80ms 网格 + 前句强 `host` 无标点汉字结尾 + 后句 1~2 字带终结标点 `external`）叠加四分支验证（功能尾字 / 句内复现双字词 / 全库高频完整词 1~2 字残尾），无缝拼接文本并同步刷新 FTS5、`videos.line_count` 与 `updated_at`。自动跳过所有 `content_locked=1`、`speaker_locked=1` 与 `subtitle_edits` 历史记录行，写库前自动导出 JSON 无损快照至 `data\tmp_asr\chopped_tails_backup_*.json`。
+- **中止与回滚**：`--dry-run` 纯只读随时可 `Ctrl+C`；`--apply` 在单一 `BEGIN IMMEDIATE` 事务内原子提交，任何异常自动回滚；已提交后可凭备份 JSON 执行 `--rollback` 一键无损复原。
+
+```powershell
+# 【预览试跑】只读扫描四分支命中数、涉及分 P 数与随机抽样（不写库）
+.\.venv\Scripts\python.exe scripts\repair_chopped_tails.py --dry-run
+
+# 【正式修复】导出 JSON 快照备份并原子合并高置信残尾（同步更新 FTS5 与 line_count）
+.\.venv\Scripts\python.exe scripts\repair_chopped_tails.py --apply
+
+# 【无损回滚】按备份快照恢复全部原字幕行与计数
+.\.venv\Scripts\python.exe scripts\repair_chopped_tails.py --rollback data\tmp_asr\chopped_tails_backup_YYYYMMDD_HHMMSS.json
 ```
 
 ---

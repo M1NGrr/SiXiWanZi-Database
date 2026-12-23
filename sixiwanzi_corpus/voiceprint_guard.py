@@ -183,12 +183,40 @@ def decide(features, t, end, up_name, names, prototypes, owners, thrs, override)
     veto = (guest >= .58) & (guest > score + .06) & (score < .64)
     accepted = (prior != EXCLUDED) & ~ambiguous & (score >= floor) & ~veto
     audio = np.any(x, axis=1)
-    strong = solo & accepted & (top == owner) & (score >= .61)
-    smooth = solo & audio & ~accepted & (duration < 1.4) & (top == owner) & (gap >= .025) & (score >= floor - .045)
+    p90 = np.asarray(features["p90"], dtype=np.float32)
+    base_accepted = accepted.copy()
+    strong = solo & base_accepted & (top == owner) & (score >= .61)
+    smooth = solo & audio & ~base_accepted & (duration < 1.4) & (top == owner) & (gap >= .025) & (score >= floor - .045)
     for i in np.flatnonzero(smooth):
         if (0 < i < len(t) - 1 and strong[i-1] and strong[i+1]
                 and 0 <= t[i] - end[i-1] <= .6 and 0 <= t[i+1] - end[i] <= .6):
             accepted[i] = True
+
+    # 方案 F：仅在 Guard 声学纯单播的干净主播语段中，针对 <=0.6s 极短句放宽双侧强锚点平滑窗（<=1.5s）
+    short_smoothed = 0
+    short_cand = (
+        solo & audio & ~accepted & ~veto & (prior != EXCLUDED)
+        & (duration <= .6) & (top == owner) & (score >= .38) & (gap >= .025) & (p90 >= .01)
+    )
+    if short_cand.any():
+        owner_long = base_accepted & (top == owner) & (duration >= 1.0)
+        competing = (base_accepted & (top != owner)) | (~base_accepted & audio & (duration >= 1.5))
+        if mixed:
+            for mi in mixed:
+                if not solo[mi]:
+                    competing[mi] = True
+        for i in np.flatnonzero(short_cand):
+            if not (0 < i < len(t) - 1 and strong[i-1] and strong[i+1]):
+                continue
+            if not (0 <= t[i] - end[i-1] <= 1.5 and 0 <= t[i+1] - end[i] <= 1.5):
+                continue
+            lo = max(0, i - 5)
+            hi = min(len(t), i + 6)
+            nb_owner = int(owner_long[lo:hi].sum()) - int(owner_long[i])
+            nb_comp = int(competing[lo:hi].sum()) - int(competing[i])
+            if nb_owner >= 4 and nb_comp == 0:
+                accepted[i] = True
+                short_smoothed += 1
 
     results = []
     for i, j in enumerate(top):
@@ -214,5 +242,6 @@ def decide(features, t, end, up_name, names, prototypes, owners, thrs, override)
         "confirmed": [m for j, m in enumerate(names) if (state[:, j] == CONFIRMED).any()],
         "solo_lines": int(solo.sum()), "group_lines": int(group.sum()), "guest_enabled": bool(eligible.any()),
         "clusters": dict(clusters), "guest_veto": int((veto & ~ambiguous & (score >= floor)).sum()),
+        "short_smoothed": int(short_smoothed),
     }
     return results, summary

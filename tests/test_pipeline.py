@@ -1154,6 +1154,45 @@ def test_qwen_segmenter_five_optimizations() -> None:
     )
     assert len(res_hesit) == 1 and res_hesit[0][2] == "我发出了吗？"
 
+    # 3.2 句内局部停顿保护：同一音频块后方还有其他句子时，句尾 1~2 字不得因全块剩余字数 >=4 被拦腰切出
+    # 复现典型案例：「我想着我要发预约，然后就忘 | 了。」「小孩不能吃棒棒 | 糖。」
+    def _build_toks(text: str, gap_before_idx: int, gap_sec: float) -> list[_Tok]:
+        toks: list[_Tok] = []
+        t = 0.0
+        word_i = 0
+        for ch in text:
+            if ch in "，。！？!?、；： ":
+                continue
+            if word_i == gap_before_idx:
+                t += gap_sec
+            toks.append(_Tok(ch, round(t, 3), round(t + 0.16, 3)))
+            t += 0.16
+            word_i += 1
+        return toks
+
+    for sample_text, gap_idx, gap_s, expected_first in [
+        ("我想着我要发预约，然后就忘了。我去，我这个记性。", 12, 2.40, "我想着我要发预约，然后就忘了。"),
+        ("我想着我要发预约，然后就忘了。我去，我这个记性。", 12, 1.52, "我想着我要发预约，然后就忘了。"),
+        ("棒棒糖别吃了，小孩不能吃棒棒糖。后续还有一句。", 13, 1.68, "棒棒糖别吃了，小孩不能吃棒棒糖。"),
+        ("我想着我要发预约，然后就忘，了。我去，我这个记性。", 12, 1.36, "我想着我要发预约，然后就忘，了。"),
+    ]:
+        toks = _build_toks(sample_text, gap_idx, gap_s)
+        out_lines = align_sentences_to_timestamps(
+            sample_text, toks, 200.0, 220.0, up_name="又一", pub_date="2026-12-23", duration_sec=3600.0
+        )
+        assert out_lines[0][2] == expected_first
+        assert all(line[2] not in ("了。", "糖。") for line in out_lines)
+
+    # 3.3 同句内部真正长停顿（无标点 >=1.5s 且本句左右各 >=4 字）仍正常切句
+    long_unpunct = "前半句说了挺长时间后面还有另一整句完整的话"
+    toks_long = _build_toks(long_unpunct, 9, 1.80)
+    out_long = align_sentences_to_timestamps(
+        long_unpunct, toks_long, 300.0, 315.0, up_name="恬豆", pub_date="2026-12-23", duration_sec=3600.0
+    )
+    assert len(out_long) == 2
+    assert out_long[0][2] == "前半句说了挺长时间"
+    assert out_long[1][2] == "后面还有另一整句完整的话"
+
     # 4. 异常拉长时间戳去拉伸（模拟「我去！」被 ForcedAligner 首尾钉到 0.0s 与 10.2s）
     stretch_toks = [_Tok("我", 0.0, 9.4), _Tok("去", 9.6, 10.2)]
     res_stretch = align_sentences_to_timestamps(
@@ -4209,8 +4248,13 @@ def test_guard_safe_slicing_and_buckets():
     _, trimmed, _ = vp._safe_slice(x, sr, rows, 1)
     assert len(trimmed) == sr // 2 and trimmed.max() < .3
     rows[1]["end_sec"] = 1.2
-    _, short, _ = vp._safe_slice(x, sr, rows, 1)
-    assert len(short) == 6400 and not short[3200:].any()
+    # V2：邻句之间存在 0.3s 空闲间隙时，<0.4s 短句允许在邻句边界内有界扩展（不越界吞入邻句）
+    _, short_gap, _ = vp._safe_slice(x, sr, rows, 1)
+    assert len(short_gap) == sr // 2 and short_gap.max() < .3
+    # 邻句紧贴无空隙时，仍严格不越界且补零至 0.4s（6400 采样点）
+    rows[2]["start_sec"] = 1.2
+    _, short_boxed, _ = vp._safe_slice(x, sr, rows, 1)
+    assert len(short_boxed) == 6400 and not short_boxed[3200:].any() and short_boxed.max() < .3
     x[:] = 0
     x[8000:16000] = .2
     rows = [{"start_sec": 0., "end_sec": 2.}]
@@ -4412,6 +4456,65 @@ def test_guard_solo_smoothing_requires_two_disjoint_direct_neighbors():
     assert decide(*args, {})[0][1][0] == "external"
 
 
+def test_guard_strategy_f_short_smoothing_and_legacy_cache_compat(tmp_path, monkeypatch):
+    import numpy as np
+    from sixiwanzi_corpus import voiceprint as vp
+    from sixiwanzi_corpus.voiceprint_guard import decide
+
+    # 7 条纯单播时间轴：索引 3 为 0.32s 短句（score=0.40），双侧强锚点间距 1.2s/1.1s，周边 >=4 条 >=1s 主播句
+    x = np.tile([1.0, 0.0, 0.0], (7, 1))
+    x[3] = [0.40, 0.0, np.sqrt(1 - 0.40**2)]
+    t = np.array([0.0, 3.0, 6.0, 9.2, 10.62, 13.5, 16.5])
+    end = np.array([2.0, 5.0, 8.0, 9.52, 12.62, 15.5, 18.5])
+    p = np.eye(3)[[0, 0, 1, 1]]
+    f = _guard_features(x)
+    res, info = decide(f, t, end, "A", ["A", "B"], p, [0, 0, 1, 1], {}, {})
+    assert res[3][0] == "host" and res[3][2] == "A" and info["short_smoothed"] == 1
+
+    # 非纯单播时绝不触发方案 F
+    res_ns, info_ns = decide(f, t, end, "A", ["A", "B"], p, [0, 0, 1, 1], {}, {"force_solo": False})
+    assert res_ns[3][0] == "external" and info_ns["short_smoothed"] == 0
+
+    # 音量 p90 < 0.01 或周边出现 >=1.5s 外部声源时不触发
+    f_low = _guard_features(x)
+    f_low["p90"][3] = 0.005
+    assert decide(f_low, t, end, "A", ["A", "B"], p, [0, 0, 1, 1], {}, {})[0][3][0] == "external"
+
+    x_comp = x.copy()
+    x_comp[0] = [0.0, 0.0, 1.0]  # 5 句窗口内存在 2s 长 external
+    assert decide(_guard_features(x_comp), t, end, "A", ["A", "B"], p, [0, 0, 1, 1], {}, {})[0][3][0] == "external"
+
+    # 分数低于 0.38 或间隔 >1.5s 不触发
+    x_low = x.copy()
+    x_low[3] = [0.35, 0.0, np.sqrt(1 - 0.35**2)]
+    assert decide(_guard_features(x_low), t, end, "A", ["A", "B"], p, [0, 0, 1, 1], {}, {})[0][3][0] == "external"
+    t_far = t.copy()
+    t_far[4] = 11.2  # gap_r = 1.68s > 1.5s
+    assert decide(f, t_far, end, "A", ["A", "B"], p, [0, 0, 1, 1], {}, {})[0][3][0] == "external"
+
+    # 兼容读取历史 v2_campplus 缓存且不篡改其 feature_version 元数据
+    db = _guard_db(tmp_path / "compat.db")
+    model = tmp_path / "model"
+    model.write_bytes(b"test")
+    monkeypatch.setattr(vp, "DEFAULT_MODEL_PATH", model)
+    monkeypatch.setenv("ZJ_SV_CACHE_DIR", str(tmp_path))
+    names, mat, owners = vp.build_member_prototype_matrix(vp.load_voiceprints()["members"])
+    with db.session() as conn:
+        rows = vp._part_rows(conn, "BVTEST", 1)
+    path = vp._cache_path("BVTEST", 1)
+    vec = np.tile(mat[owners.index(names.index("恬豆"))], (3, 1))
+    vp._write_cache(path, rows, _guard_features(vec), vp._file_sha(model))
+    meta_path = path.with_suffix(".json")
+    info_json = json.loads(meta_path.read_text(encoding="utf-8"))
+    assert info_json["feature_version"] == "v2_1_campplus"
+    info_json["feature_version"] = "v2_campplus"
+    meta_path.write_text(json.dumps(info_json), encoding="utf-8")
+    r_cache = vp.rescore_part_from_cache(db, "BVTEST", 1)
+    assert r_cache["changed"] == 2
+    saved_meta = json.loads(db.get_video("BVTEST")["extra_meta"])
+    assert saved_meta["voiceprint"]["feature_version"] == "v2_campplus"
+
+
 def test_list_voiceprint_targets_upgrade_v2_resumable(tmp_path: Path):
     import json
     from sixiwanzi_corpus.db import SubtitleRow, VideoRecord
@@ -4543,3 +4646,91 @@ def test_search_and_sessions_escape_like_wildcards_and_guard_broad_symbol_querie
     r_exp = client.get("/api/v1/search/export", params={"q": "%", "bvid": "BV1SYMB00001"})
     assert r_exp.status_code == 200
     assert len(r_exp.content.decode("utf-8-sig").splitlines()) == 2
+
+
+def test_repair_chopped_tails_scan_apply_fts_guards_and_rollback(tmp_path: Path) -> None:
+    """验证存量高精度残尾修复：四分支识别、人工锁/校对历史保护、FTS5 整词恢复与无损回滚."""
+    import importlib.util
+    from sixiwanzi_corpus.db import SubtitleRow, VideoRecord
+
+    spec = importlib.util.spec_from_file_location(
+        "repair_chopped_tails",
+        Path(__file__).resolve().parent.parent / "scripts" / "repair_chopped_tails.py",
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    db = CorpusDB(tmp_path / "chop.db")
+    db.init_db()
+    vid = VideoRecord(
+        bvid="BV1CHOP00001",
+        page=1,
+        up_name="又一",
+        pub_date="2026-12-21",
+        title="测试截断修复",
+        subtitle_status="ok",
+        voiceprint_status="done",
+        scene_type="solo",
+    )
+    rows = [
+        # P 分支：忘 | 了。 (gap=2.40s, dur=0.25s)
+        SubtitleRow("又一", "BV1CHOP00001", 1, "2026-12-21", 10.00, 12.72, "我想着我要发预约，然后就忘",
+                    scene_type="solo", speaker_label="host", speaker_name="又一", speaker_sim=0.71),
+        SubtitleRow("又一", "BV1CHOP00001", 1, "2026-12-21", 15.12, 15.37, "了。",
+                    scene_type="solo", speaker_label="external", speaker_name="", speaker_sim=0.39),
+        # D 分支：棒棒 | 糖。 (gap=1.68s, dur=0.25s)
+        SubtitleRow("又一", "BV1CHOP00001", 1, "2026-12-21", 30.00, 32.56, "棒棒糖别吃了，小孩不能吃棒棒",
+                    scene_type="solo", speaker_label="host", speaker_name="又一", speaker_sim=0.66),
+        SubtitleRow("又一", "BV1CHOP00001", 1, "2026-12-21", 34.24, 34.49, "糖。",
+                    scene_type="solo", speaker_label="external", speaker_name="", speaker_sim=0.16),
+        # 被锁定：必须跳过
+        SubtitleRow("又一", "BV1CHOP00001", 1, "2026-12-21", 50.00, 52.00, "这条有人工锁定的句子不能忘",
+                    scene_type="solo", speaker_label="host", speaker_name="又一", speaker_sim=0.72, content_locked=1),
+        SubtitleRow("又一", "BV1CHOP00001", 1, "2026-12-21", 53.60, 53.85, "了。",
+                    scene_type="solo", speaker_label="external", speaker_name="", speaker_sim=0.25),
+        # 有 subtitle_edits 校对历史：即使未锁也必须跳过
+        SubtitleRow("又一", "BV1CHOP00001", 1, "2026-12-21", 70.00, 72.00, "这条曾经人工编辑过也不能忘",
+                    scene_type="solo", speaker_label="host", speaker_name="又一", speaker_sim=0.72),
+        SubtitleRow("又一", "BV1CHOP00001", 1, "2026-12-21", 73.60, 73.85, "了。",
+                    scene_type="solo", speaker_label="external", speaker_name="", speaker_sim=0.25),
+    ]
+    db.save_video_and_subtitles(vid, rows)
+    with db.session() as conn:
+        conn.execute("UPDATE subtitles SET created_at = '2026-12-21T10:00:00Z'")
+        conn.execute("UPDATE subtitles SET content_locked = 1 WHERE content = '这条有人工锁定的句子不能忘'")
+        edited_id = conn.execute(
+            "SELECT id FROM subtitles WHERE content = '这条曾经人工编辑过也不能忘'"
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO subtitle_edits (subtitle_id, bvid, page, start_sec, end_sec, edit_type) "
+            "VALUES (?, 'BV1CHOP00001', 1, 70.0, 72.0, 'text')",
+            (edited_id,),
+        )
+
+    scan = mod.scan_chopped_tail_candidates(db.db_path, ngram_sample_mod=1)
+    assert scan["total_candidates"] == 2
+    assert scan["by_bucket"] == {"P_func1": 1, "D_repeat": 1}
+
+    # 合并前 FTS5 搜不到「忘了」和「吃棒棒糖」
+    svc = SearchService(db)
+    assert svc.search(SearchQuery(q="然后就忘了"))["pagination"]["total"] == 0
+    assert svc.search(SearchQuery(q="吃棒棒糖"))["pagination"]["total"] == 0
+
+    backup = tmp_path / "backup.json"
+    res = mod.apply_chopped_tail_merges(db, scan["candidates"], backup_path=backup)
+    assert res["merged"] == 2 and res["parts_updated"] == 1 and backup.exists()
+    assert db.get_video("BV1CHOP00001", 1)["line_count"] == 6
+
+    # 合并后 FTS5 完整命中且保留 host 声纹
+    hit1 = svc.search(SearchQuery(q="然后就忘了"))["items"]
+    hit2 = svc.search(SearchQuery(q="吃棒棒糖"))["items"]
+    assert len(hit1) == 1 and hit1[0]["speaker_label"] == "host" and hit1[0]["end_sec"] == 15.37
+    assert len(hit2) == 1 and hit2[0]["speaker_label"] == "host" and hit2[0]["end_sec"] == 34.49
+
+    # 无损回滚恢复全部原行与 FTS5
+    rb = mod.rollback_chopped_tail_merges(db, backup)
+    assert rb["restored"] == 2 and rb["parts_restored"] == 1
+    assert db.get_video("BV1CHOP00001", 1)["line_count"] == 8
+    assert svc.search(SearchQuery(q="然后就忘了"))["pagination"]["total"] == 0
+

@@ -230,9 +230,27 @@ def _split_text_on_acoustic_pauses(
     if len(mapped) < 2:
         return [norm_text]
 
+    # 预计算每个字符所属完整句子的起止边界（按强终结标点 。！？!?… 划分），
+    # 避免停顿预切把整块剩余字数误当成本句剩余字数，导致「然后就忘 | 了。」「棒棒 | 糖。」拦腰截断。
+    n_mapped = len(mapped)
+    sent_start = [0] * n_mapped
+    cur_sent_s = 0
+    for i in range(1, n_mapped):
+        between_prev = norm_text[mapped[i - 1][0] + 1 : mapped[i][0]]
+        if any(ch in _TERMINAL_PUNCT_CHARS for ch in between_prev):
+            cur_sent_s = i
+        sent_start[i] = cur_sent_s
+
+    sent_end = [n_mapped] * n_mapped
+    cur_sent_e = n_mapped
+    for i in range(n_mapped - 2, -1, -1):
+        between_next = norm_text[mapped[i][0] + 1 : mapped[i + 1][0]]
+        if any(ch in _TERMINAL_PUNCT_CHARS for ch in between_next):
+            cur_sent_e = i + 1
+        sent_end[i] = cur_sent_e
+
     cut_positions: List[int] = []
     last_cut_word_idx = 0
-    n_mapped = len(mapped)
 
     for idx in range(1, n_mapped):
         prev_pos, _, prev_e = mapped[idx - 1]
@@ -242,10 +260,10 @@ def _split_text_on_acoustic_pauses(
             continue
         between = norm_text[prev_pos + 1 : cur_pos]
         has_punct = bool(_ANY_PUNCT_RE.search(between))
-        left_words = idx - last_cut_word_idx
-        right_words = n_mapped - idx
-        # 有标点处：停顿 >= 0.85s 且两侧各 >= 3 字（避免切出「嗯」「是」等 1~2 字孤立碎片）
-        # 无标点处：仅在真正长静音 >= 1.50s 且两侧各 >= 4 字时才切（绝不拦腰截断「我发出|了吗？」）
+        left_words = idx - max(last_cut_word_idx, sent_start[idx - 1])
+        right_words = sent_end[idx] - idx
+        # 有标点处：停顿 >= 0.85s 且本句左右两侧各 >= 3 字（避免切出「嗯」「了。」等 1~2 字孤立碎片）
+        # 无标点处：仅在真正长静音 >= 1.50s 且本句左右两侧各 >= 4 字时才切（绝不拦腰截断「然后就忘|了。」）
         if (has_punct and left_words >= 3 and right_words >= 3) or (
             not has_punct and gap >= unpunct_gap_sec and left_words >= 4 and right_words >= 4
         ):
