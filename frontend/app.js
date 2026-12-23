@@ -1507,6 +1507,7 @@
         index: targetIdx,
         only: false,
         manualPaused: false,
+        awaitingStart: false,
         playerPaused: false,
       };
       el('watchCurrent').hidden = !playable;
@@ -1576,15 +1577,30 @@
     }
   }
 
+  function isTouchPlayback() {
+    return (
+      matchMedia('(hover: none) and (pointer: coarse)').matches ||
+      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+    );
+  }
+
   function seekCue(i) {
     const c = playback;
     if (!c || !c.lines[i]) return;
     const t = c.lines[i].start_sec;
+    const touch = isTouchPlayback();
     unloadPlayer();
     clearTimeout(c.loading);
     c.ready = false;
     c.playerPaused = false;
     c.pendingTime = null;
+    if (touch) {
+      c.manualPaused = true;
+      c.awaitingStart = true;
+    } else {
+      c.awaitingStart = false;
+    }
     anchor(t);
     updateClock();
     focusCue(i);
@@ -1605,7 +1621,7 @@
     frame.setAttribute('frameborder', '0');
     frame.src =
       `${playerOrigin}/player.html?isOutside=true&bvid=${encodeURIComponent(c.bv)}` +
-      `&p=${c.p}&t=${Math.floor(t)}&autoplay=1&danmaku=0&high_quality=1`;
+      `&p=${c.p}&t=${Math.floor(t)}&autoplay=${touch ? 0 : 1}&danmaku=0&high_quality=1`;
     status.textContent = '正在载入 B 站播放器…';
     c.loading = setTimeout(() => {
       if (frame === player.firstChild && playback === c) {
@@ -1678,9 +1694,16 @@
     const validTime = Number.isFinite(t) && t >= 0 && t <= c.duration;
     const stateChange = ['play', 'playing', 'pause', 'ended'].includes(ev);
     if (!validTime && !stateChange) return;
-    // 手动暂停期间只记录可信事件，不改变可见时间、高亮与跳转链接。
+    // 手动暂停期间只记录可信事件，不改变可见时间、高亮与跳转链接；
+    // 触屏端初始待起播状态下若收到播放器真实 play/playing 事件，则自动同步启动。
     if (c.manualPaused) {
-      if (validTime) c.pendingTime = t;
+      if (c.awaitingStart && (ev === 'play' || ev === 'playing')) {
+        c.manualPaused = false;
+        c.awaitingStart = false;
+        anchor(validTime ? t : position());
+      } else if (validTime) {
+        c.pendingTime = t;
+      }
     } else if (stateChange || !c.playerPaused) {
       anchor(validTime ? t : position());
     }
@@ -1698,9 +1721,19 @@
     const running = c.ready && !c.manualPaused && !c.playerPaused;
     button.disabled = !c.ready;
     button.setAttribute('aria-pressed', String(c.ready && c.manualPaused));
-    button.textContent = !c.ready ? '字幕计时未启用' : c.manualPaused ? '继续字幕计时' : '暂停字幕计时';
+    button.textContent = !c.ready
+      ? '字幕计时未启用'
+      : c.manualPaused
+        ? (c.awaitingStart ? '启动字幕计时' : '继续字幕计时')
+        : '暂停字幕计时';
     if (c.ready) {
-      el('playStatus').textContent = c.manualPaused ? '字幕计时已暂停。' : c.playerPaused ? '播放器已暂停，等待恢复播放。' : '';
+      el('playStatus').textContent = c.manualPaused
+        ? (c.awaitingStart
+          ? '触屏端不自动播放，请先点上方视频播放，再点「启动字幕计时」。'
+          : '字幕计时已暂停。')
+        : c.playerPaused
+          ? '播放器已暂停，等待恢复播放。'
+          : '';
     }
     if (running) c.timer = setInterval(tick, 160);
   }
@@ -1723,6 +1756,7 @@
     anchor(c.pendingTime ?? position());
     c.pendingTime = null;
     c.manualPaused = !c.manualPaused;
+    if (!c.manualPaused) c.awaitingStart = false;
     updateClock();
     if (!c.manualPaused) tick();
   };

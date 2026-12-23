@@ -4042,7 +4042,8 @@ def test_public_frontend_search_contract():
     assert "normalizeSelection(all(" in js and "normalizeSelection(values.selected" in js
     assert "info.visible_lines ??" in js and "originalLink(partObj)" in js and "从首段播放 ↗" in js
     assert "B 站嵌入播放器无法同步暂停状态" in html
-    assert "暂停字幕计时" in js and "继续字幕计时" in js and "c.manualPaused" in js
+    assert "暂停字幕计时" in js and "继续字幕计时" in js and "启动字幕计时" in js and "c.manualPaused" in js
+    assert "isTouchPlayback" in js and "autoplay=${touch ? 0 : 1}" in js
     assert 'id="follow" type="button" aria-pressed="false"' in html
     assert "#follow:enabled[aria-pressed=true]" in css and ".search-error" in css
     assert "data-retry" in js and "改用逐条视图" in js
