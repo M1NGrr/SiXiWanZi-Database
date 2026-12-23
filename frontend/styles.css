@@ -386,7 +386,7 @@ footer{font-size:12px}.tools{max-width:210px}
 .seg button,.parts button,#pager button,.empty button{min-height:33px;padding:0 16px;white-space:nowrap}
 .seg button+button{border-left:1px solid var(--hair)}
 .seg:last-child,.chrono{margin-left:auto}
-.seg button[aria-pressed=false]:hover,.parts button:hover{background:var(--tint)}
+.seg button[aria-pressed=false]:hover,.parts button[aria-pressed=false]:hover{background:var(--tint);color:var(--ink)}
 .unit{position:relative;border:1px solid var(--stroke);background:var(--base);scroll-margin-top:110px}
 .unit:before{content:"";position:absolute;inset:0 auto 0 0;width:5px;background:var(--tone)}
 .unit+.unit{margin-top:21px}

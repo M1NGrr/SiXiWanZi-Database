@@ -155,7 +155,7 @@ def build_public_router(db: CorpusDB, cfg: AppConfig, search_svc: SearchService)
             pattern="^(all|host|host_verified|external|unknown)$",
             description=_SPEAKER_DESCRIPTION,
         ),
-        sort: str = Query(default="date_desc", pattern="^(date_desc|date_asc|relevance)$"),
+        sort: str = Query(default="date_desc", pattern="^(date_desc|date_asc|relevance|hits_desc)$"),
         limit: int = Query(default=20, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
     ) -> Dict[str, Any]:
@@ -239,7 +239,7 @@ def build_public_router(db: CorpusDB, cfg: AppConfig, search_svc: SearchService)
         speaker_source: Optional[str] = Query(
             default=None, pattern="^(all|host|host_verified|external|unknown)$", description=_SPEAKER_DESCRIPTION
         ),
-        sort: str = Query(default="date_desc", pattern="^(date_desc|date_asc|relevance)$"),
+        sort: str = Query(default="date_desc", pattern="^(date_desc|date_asc|relevance|hits_desc)$"),
         label: Optional[str] = Query(default=None, max_length=64),
     ) -> StreamingResponse:
         if not (q and q.strip()) and not (session_id and session_id.strip()) and not (bvid and bvid.strip()):

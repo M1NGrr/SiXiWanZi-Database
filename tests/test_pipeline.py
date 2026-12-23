@@ -4015,6 +4015,10 @@ def test_public_frontend_search_contract():
     assert "payload.matched_ids" in js and "lastAppliedQuery" in js
     assert "restoreGroups(" in js and "restorePosition(" in js and "resultPosition(" in js
     assert "Math.min(200," in js and "anchorSessionId" in js and "anchorTop" in js
+    # Round 3 contracts: R3-01 error fallback, R3-02 hits_desc export, R3-03 selected part hover contrast
+    assert "改用最新排序" in js and "'hits_desc'][state.sort]" in js
+    assert ".parts button[aria-pressed=false]:hover" in css
+    assert ",.parts button:hover" not in css
 
 
 def test_public_search_index_two_layers_overlap_hidden_and_invalidation(public_search_db, monkeypatch):
@@ -4031,11 +4035,15 @@ def test_public_search_index_two_layers_overlap_hidden_and_invalidation(public_s
     queries = [
         SearchQuery(q="谢谢", sort="date_desc"),
         SearchQuery(q="谢谢", sort="date_asc"),
+        SearchQuery(q="谢谢", sort="relevance"),
+        SearchQuery(q="谢谢", sort="relevance", offset=2, limit=3),
+        SearchQuery(q="谢谢", sort="relevance", speaker_source="host_verified"),
         SearchQuery(q="谢谢", speaker_source="host_verified"),
         SearchQuery(q="谢谢", speaker_source="external"),
         SearchQuery(q="谢谢", speaker_source="unknown"),
         SearchQuery(q="谢谢", speaker_source="host"),
         SearchQuery(q="谢谢", include_hidden=True),
+        SearchQuery(q="谢谢", sort="relevance", include_hidden=True),
         SearchQuery(speaker_source="host_verified"),
         SearchQuery(speaker_source="external"),
         SearchQuery(speaker_source="unknown"),
@@ -4049,7 +4057,7 @@ def test_public_search_index_two_layers_overlap_hidden_and_invalidation(public_s
     _, _, sql_chunks = svc_sql.export_csv_chunks(SearchQuery(q="谢谢", speaker_source="host_verified"))
     baseline_csv = b"".join(sql_chunks)
 
-    # 2. 第一层仅分 P 范围索引（含区间重叠拆分与局部隐藏回退）
+    # 2. 第一层仅分 P 范围索引（含区间重叠拆分、局部隐藏回退与 relevance 零回表排序）
     svc_idx = SearchService(public_search_db)
     cache = IndexCache.for_path(public_search_db.db_path)
     ver = cache.version()
@@ -4060,7 +4068,10 @@ def test_public_search_index_two_layers_overlap_hidden_and_invalidation(public_s
     assert ("A", 3) in layer1.hidden
     cache.current = layer1
     assert svc_idx.search(SearchQuery(q="谢谢"))["items"] == baseline_flat[0]
-    assert svc_idx.search(SearchQuery(q="谢谢", include_hidden=True))["items"] == baseline_flat[6]
+    assert svc_idx.search(SearchQuery(q="谢谢", sort="relevance"))["items"] == baseline_flat[2]
+    assert svc_idx.search(SearchQuery(q="谢谢", sort="relevance", offset=2, limit=3))["items"] == baseline_flat[3]
+    assert svc_idx.search(SearchQuery(q="谢谢", include_hidden=True))["items"] == baseline_flat[9]
+    assert svc_idx.search(SearchQuery(q="谢谢", sort="relevance", include_hidden=True))["items"] == baseline_flat[10]
 
     # 3. 完整两层预热后（含分块 1-byte 声音与可见性索引），所有查询和 CSV 必须与 SQL 逐项完全一致
     svc_idx.warmup(wait=True)
@@ -4084,12 +4095,33 @@ def test_public_search_index_two_layers_overlap_hidden_and_invalidation(public_s
     svc_idx.warmup(wait=True)
     assert svc_idx.search(SearchQuery(q="谢谢", speaker_source="host_verified"))["totals"]["lines"] == 7
 
-    # 5. 验证内存索引路径同样遵守 deadline 超时熔断
-    ticks = iter([0.0, 100.0])
-    monkeypatch.setattr(search_mod, "_monotonic", lambda: next(ticks, 100.0))
-    monkeypatch.setenv("ZJ_SEARCH_TIMEOUT_SEC", "1.0")
-    with pytest.raises(search_mod.SearchTimeoutError):
-        svc_idx.search(SearchQuery(q="谢谢"))
+    # 5. 验证内存索引路径同样遵守 deadline 超时熔断（常规路径与 relevance 路径均覆盖）
+    for sort_mode in ("date_desc", "relevance"):
+        ticks = iter([0.0, 100.0])
+        monkeypatch.setattr(search_mod, "_monotonic", lambda t=ticks: next(t, 100.0))
+        monkeypatch.setenv("ZJ_SEARCH_TIMEOUT_SEC", "1.0")
+        with pytest.raises(search_mod.SearchTimeoutError):
+            svc_idx.search(SearchQuery(q="谢谢", sort=sort_mode))
+
+
+def test_public_export_hits_desc_matches_grouped_order(public_search_db):
+    client = TestClient(create_app(db_path=public_search_db.db_path, enable_admin=False))
+    # date_desc 顺序：solo (2025-01-01, 4 句) -> A (2025-01-01, 3 句) -> year (2024-12-31, 12 句)
+    # hits_desc 顺序：year (12 句) -> solo (4 句) -> A (3 句)，场内按播放顺序排列
+    r_date = client.get("/api/v1/search/export", params={"q": "谢谢", "sort": "date_desc"})
+    r_hits = client.get("/api/v1/search/export", params={"q": "谢谢", "sort": "hits_desc"})
+    assert r_date.status_code == 200 and r_hits.status_code == 200
+    rows_date = list(csv.DictReader(io.StringIO(r_date.content.decode("utf-8-sig"))))
+    rows_hits = list(csv.DictReader(io.StringIO(r_hits.content.decode("utf-8-sig"))))
+    assert len(rows_hits) == 19
+    assert rows_date[0]["直播场次"] == "新年"
+    assert [r["直播场次"] for r in rows_hits[:12]] == ["跨年"] * 12
+    assert [r["直播场次"] for r in rows_hits[12:16]] == ["新年"] * 4
+    assert [r["直播场次"] for r in rows_hits[16:]] == ["回放A"] * 3
+    # 确认跨年场内按 A1(8句) -> B2(4句) 播放时间升序
+    assert rows_hits[0]["时间戳"] == "00:00:00" and rows_hits[7]["时间戳"] == "00:01:10"
+    assert rows_hits[8]["B站跳转链接"].endswith("/B/?p=2&t=0")
+    assert rows_hits[11]["B站跳转链接"].endswith("/B/?p=2&t=30")
 
 
 def test_public_context_window_matched_ids_multiword_and_voice_source(public_search_db):

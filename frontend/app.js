@@ -1226,6 +1226,7 @@
         `<div class="empty search-error" role="alert"><h3>无法载入检索结果</h3><p>${escape(err.message)}</p>` +
         '<button data-retry>重试</button>' +
         (actualMode === 0 ? '<button data-option="view" data-value="1">改用逐条视图</button>' : '') +
+        (actualMode === 1 && state.sort === 2 ? '<button data-option="sort" data-value="0">改用最新排序</button>' : '') +
         '</div>';
     } finally {
       interaction.abort();
@@ -1344,7 +1345,7 @@
           ? 'date_asc'
           : lastActual === 1
             ? ['date_desc', 'date_asc', 'relevance'][state.sort] || 'date_desc'
-            : ['date_desc', 'date_asc', 'date_desc'][state.sort] || 'date_desc';
+            : ['date_desc', 'date_asc', 'hits_desc'][state.sort] || 'date_desc';
       params.set('sort', sortVal);
       const label = query.value.trim() || lastLockedDetail?.session_title || selected.join('_') || '全部';
       params.set('label', label.slice(0, 48));

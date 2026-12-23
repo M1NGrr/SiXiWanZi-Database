@@ -3,7 +3,7 @@
 > **维护约定（自动同步更新）**：凡在本仓库新增、修改或删除任何本地运维脚本、增量同步逻辑、转录/声纹/纠错脚本、CLI 子命令或定时任务参数时，**必须同步更新本文件**，确保文档与当前主线代码保持一致。  
 > **声纹专项核对基线**：2026-12-22 · Guard v2、缓存重判、覆盖接口与轻量补丁见 5.4。
 > **后台校对台核对基线**：2026-12-23 · `/admin`（`/debug`）已合并为统一「字幕检索与校对」3 模式（`改字幕 / 分句`、`改声纹`、`已锁定统览`）并支持 `speaker_name` / `speaker_mismatch` / `lock_filter` 组合筛选，见 6.3。
-> **公开前端核对基线**：2026-12-23 · 已核对逐条、聚合、全场时间轴与 CSV 的开播日、场次归属和可见性；FTS5 按检索范围分流，并在 FastAPI `lifespan` 后台分层预热只读内存索引（`sixiwanzi_corpus/search_index.py`：分 P `rowid` 范围 + 64 KiB 分块 1-byte 声音与可见性索引，`PRAGMA data_version` 监视连接热失效），消除全库高频词随机回表超时；为只读检索挂载 SQLite `set_progress_handler` 超时熔断（默认 `ZJ_SEARCH_TIMEOUT_SEC=15`、`ZJ_EXPORT_TIMEOUT_SEC=45`）；上下文窗口接口由后端同口径返回 `matched_ids`（多词 AND + 声音来源），站内返回完整恢复展开条数与视口锚点。见 6.3 与 `frontend/README.md`。
+> **公开前端核对基线**：2026-12-23 · 已核对逐条、聚合、全场时间轴与 CSV（最多 2,000 条，支持 `hits_desc` 按命中最多场次顺序导出）的开播日、场次归属和可见性；FTS5 按检索范围分流，并在 FastAPI `lifespan` 后台分层预热只读内存索引（`sixiwanzi_corpus/search_index.py`：分 P `rowid` 范围 + 64 KiB 分块 1-byte 声音与可见性索引，`PRAGMA data_version` 监视连接热失效），覆盖常规排序与 `relevance`（BM25 有界堆），消除全库高频词随机回表超时；为只读检索挂载 SQLite `set_progress_handler` 超时熔断（默认 `ZJ_SEARCH_TIMEOUT_SEC=15`、`ZJ_EXPORT_TIMEOUT_SEC=45`）；上下文窗口接口由后端同口径返回 `matched_ids`（多词 AND + 声音来源），站内返回完整恢复展开条数与视口锚点。见 6.3 与 `frontend/README.md`。
 > **最后核对基线**：`main` @ `2026-12-23`（已完成仓库冗余/退役/测试残留代码清理：移除退役 v1 声纹校准与旧版迁徙脚本 `calibrate_voiceprint.py` / `upgrade_voiceprints.py`、旧版 v1 声纹分类与死代码、生产 CLI 测试子命令 `seed-demo`、`sync_to_cloud.ps1` 旧直写主库分支与 `run_qwen3_correction.ps1` 退役 `-Shards` 多进程分支；涵盖正式域名 HTTPS、云端启停开关 `sixiwanzi-site`、多源增量同步框架、全局直播场次映射索引、单视频补录分 P 级两层查重、AST 歌曲区间持久化与 L1/L2/L2.5 歌单挖掘工具链、Guard v2 声纹与三层画报风公开前端）  
 > **运行环境前提**：
 > - 所有命令默认在项目根目录 `C:\Users\M1NG\.t3\projects\project` 的 **Windows PowerShell 5.1** 中执行（命令串联用 `;`，**不使用 `&&` / `||`**）。

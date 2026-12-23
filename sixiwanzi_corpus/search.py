@@ -251,6 +251,7 @@ class _SearchPlan:
         self.conn = conn
         self.index = index
         self.deadline = deadline
+        self.sort = req.sort
         self.include_hidden = req.include_hidden
         self.parts = _matching_parts(conn, req)
         self.expr, self.expanded = build_fuzzy_fts_query(req.q, fuzzy=req.fuzzy)
@@ -272,11 +273,12 @@ class _SearchPlan:
         self.ranked: Optional[List[int]] = None
         if self.parts:
             scoped = bool(req.bvid or req.session_id) or len(self.parts) <= _PART_LIMIT
-            if (self.expr and index and not scoped and req.sort != "relevance"
+            rank_k = rank_limit if req.sort == "relevance" else 0
+            if (self.expr and index and not scoped
                     and self.source in MASKS and (self.source == "all" or index.blocks is not None)):
-                self._scan_index(index)
+                self._scan_index(index, rank_k)
             elif self.expr:
-                self._scan_fts(scoped, rank_limit if req.sort == "relevance" else 0)
+                self._scan_fts(scoped, rank_k)
             elif not self.params and index and index.counts is not None and self.source in MASKS:
                 for key in self.parts:
                     if key in index.counts:
@@ -323,7 +325,73 @@ class _SearchPlan:
             args.extend((low, high, *key))
         yield from self.conn.execute(sql + self.filters, args)
 
-    def _scan_index(self, index: SearchIndex) -> None:
+    def _scan_index(self, index: SearchIndex, rank_limit: int = 0) -> None:
+        if rank_limit > 0:
+            rows = self.conn.execute(
+                "SELECT rowid, bm25(subtitles_fts) FROM subtitles_fts "
+                "WHERE subtitles_fts MATCH ? ORDER BY rowid",
+                (self.expr,),
+            )
+            rows.row_factory = None
+            order = {key: n for n, key in enumerate(self.parts)}
+            spans = iter(index.spans)
+            blocks = index.blocks
+            mask = MASKS[self.source]
+            end = None
+            allowed = False
+            low = 0
+            key: _PartKey = ("", 0)
+            part_ord = 0
+            partial = set()
+            # 维护容量为 rank_limit 的最小堆（取反后堆顶即当前最差候选），零主表回表。
+            top: List[Tuple[float, int, int]] = []
+            for n, (line_id, score) in enumerate(rows):
+                if n % 4096 == 0 and self.deadline is not None and _monotonic() >= self.deadline:
+                    raise SearchTimeoutError("检索超时，请尝试更精确的关键词或缩小日期、主播范围")
+                if end is None or line_id > end:
+                    exhausted = False
+                    while end is None or line_id > end:
+                        nxt = next(spans, None)
+                        if nxt is None:
+                            exhausted = True
+                            break
+                        low, end, key = nxt
+                    if exhausted:
+                        break
+                    allowed = key in self.parts
+                    if allowed:
+                        part_ord = order[key]
+                        if blocks is None and not self.include_hidden and key in index.hidden:
+                            partial.add(key)
+                            allowed = False
+                if not allowed or line_id < low:
+                    continue
+                if blocks is not None:
+                    flags = blocks[line_id >> 16][line_id & 65535]
+                    if not flags & mask or (not self.include_hidden and not flags & VISIBLE):
+                        continue
+                self.counts[key] = self.counts.get(key, 0) + 1
+                cand = (-score, -part_ord, -line_id)
+                if len(top) < rank_limit:
+                    heapq.heappush(top, cand)
+                elif cand > top[0]:
+                    heapq.heapreplace(top, cand)
+            for pkey in partial:
+                part_ord = order[pkey]
+                cnt = 0
+                for row in self._fts_rows(pkey, rank=True):
+                    cnt += 1
+                    cand = (-row[4], -part_ord, -row[3])
+                    if len(top) < rank_limit:
+                        heapq.heappush(top, cand)
+                    elif cand > top[0]:
+                        heapq.heapreplace(top, cand)
+                if cnt:
+                    self.counts[pkey] = cnt
+            top.sort(reverse=True)
+            self.ranked = [-line_id for _, _, line_id in top]
+            return
+
         rows = self.conn.execute(
             "SELECT rowid FROM subtitles_fts WHERE subtitles_fts MATCH ? ORDER BY rowid",
             (self.expr,),
@@ -387,7 +455,7 @@ class _SearchPlan:
 
         if rank_limit:
             order = {key: n for n, key in enumerate(self.parts)}
-            ranked = ((row[4], order[key], row[2], row[3]) for key, row in scan())
+            ranked = ((row[4], order[key], row[3]) for key, row in scan())
             self.ranked = [r[-1] for r in heapq.nsmallest(rank_limit, ranked)]
             return
 
@@ -418,7 +486,16 @@ class _SearchPlan:
         if self.ranked is not None:
             yield from self.ranked[offset:offset + limit]
             return
-        for key in self.parts:
+        if self.sort == "hits_desc":
+            session_counts = {
+                sid: sum(self.counts[k] for k in keys)
+                for sid, keys in self.groups.items()
+            }
+            ordered_sids = sorted(self.groups, key=session_counts.get, reverse=True)
+            ordered_keys = [k for sid in ordered_sids for k in self.groups[sid]]
+        else:
+            ordered_keys = list(self.parts)
+        for key in ordered_keys:
             count = self.counts.get(key, 0)
             if offset >= count:
                 offset -= count
