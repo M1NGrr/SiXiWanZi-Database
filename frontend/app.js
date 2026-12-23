@@ -132,7 +132,6 @@
     row.innerHTML =
       `<span class="monogram" aria-hidden="true">${roman}</span>` +
       `<span class="wash"></span>` +
-      `<span class="sheen" aria-hidden="true"></span>` +
       `<img class="art" src="${art}" alt="" loading="lazy">` +
       `<button class="pick" data-member="${name}" aria-label="筛选${name}的直播语料"></button>` +
       `<div class="info">` +
