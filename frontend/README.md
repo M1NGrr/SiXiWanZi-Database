@@ -29,8 +29,8 @@ uvicorn backend.app:public_app --host 0.0.0.0 --port 8000
 | `GET` | `/api/v1/sessions` | 获取首页「最近直播」卡片列表（支持按主播筛选） |
 | `GET` | `/api/v1/sessions/catalog` | 获取全量可见场次轻量目录（供筛选弹窗 0ms 本地联想） |
 | `GET` | `/api/v1/sessions/{session_id}` | 获取单场直播元信息与可读分段列表（`P1/P2` 或 `17点场/19点场`） |
-| `GET` | `/api/v1/search/grouped` | 默认「按场次聚合」检索（每场返回跨时段代表性命中样例） |
-| `GET` | `/api/v1/search` | 「逐条」检索、单场展开更多命中与「全场时间轴」分 P 浏览 |
+| `GET` | `/api/v1/search/grouped` | 默认「按场次聚合」检索（每场返回跨时段代表性命中样例，抽样按 `(bvid, page)` 索引直查） |
+| `GET` | `/api/v1/search` | 「逐条」检索、单场展开更多命中与「全场时间轴」分 P 浏览（`session_id` 预解析为 `(bvid, page)` 复合索引直查 + 场内 `EXISTS` FTS5 探查） |
 | `GET` | `/api/v1/search/export` | 流式导出当前筛选条件的完整字幕列表（UTF-8 BOM CSV） |
 | `GET` | `/api/v1/videos/{bvid}/subtitles` | 读取单个分 P 完整字幕时间轴（供上下文视频对照弹窗使用） |
 

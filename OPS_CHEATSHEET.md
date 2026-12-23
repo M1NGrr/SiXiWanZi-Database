@@ -3,7 +3,7 @@
 > **维护约定（自动同步更新）**：凡在本仓库新增、修改或删除任何本地运维脚本、增量同步逻辑、转录/声纹/纠错脚本、CLI 子命令或定时任务参数时，**必须同步更新本文件**，确保文档与当前主线代码保持一致。  
 > **声纹专项核对基线**：2026-12-22 · Guard v2、缓存重判、覆盖接口与轻量补丁见 5.4。
 > **后台校对台核对基线**：2026-12-23 · `/admin`（`/debug`）已合并为统一「字幕检索与校对」3 模式（`改字幕 / 分句`、`改声纹`、`已锁定统览`）并支持 `speaker_name` / `speaker_mismatch` / `lock_filter` 组合筛选，见 6.3。
-> **公开前端核对基线**：2026-12-23 · 公开首页（`/`）已正式升级为三层日系画报风纯静态前端（`frontend/` + `frontend/images/*.webp`，浅色/暗黑双模式、按场次聚合/逐条/全场时间轴、2,500+ 场次本地联想、上下文视频对照弹窗与流式 CSV 导出），只读接口契约见 6.3 与 `frontend/README.md`。
+> **公开前端核对基线**：2026-12-23 · 公开首页（`/`）已正式升级为三层日系画报风纯静态前端（`frontend/` + `frontend/images/*.webp`，浅色/暗黑双模式、按场次聚合/逐条/全场时间轴、2,500+ 场次本地联想、上下文视频对照弹窗与流式 CSV 导出），已完成单场 `session_id` 索引预解析与 `EXISTS` FTS5 探查优化（云端全部分 P 检索 `<30ms`），只读接口契约见 6.3 与 `frontend/README.md`。
 > **最后核对基线**：`main` @ `2026-12-16`（已启用正式域名 HTTPS 与云端一键公网启停开关 `sixiwanzi-site`、**多源增量同步框架** `官方回放 > 三位民间 UP（@小海獭kiku / @愉光Omega / @丸子弹幕版录播机）> 云主机 OSS 自录` 与三方完整度交叉校验 / 冷静期拍板 / `.hold` 保护 / 云端内网流式抽音频、云主机自动差量热同步、**全局直播场次映射索引** `live_sessions / session_video_segments / v_session_manifest`、单视频补录分 P 级两层查重与仅入库无重复分 P 裁决、AST 歌曲区间持久化与 CAM++ 歌曲声纹回填、L1/L2/L2.5 歌单挖掘工具链，以及基于高置信声纹的单播/团播自动分类与严格并列 5 标签检索）  
 > **运行环境前提**：
 > - 所有命令默认在项目根目录 `C:\Users\M1NG\.t3\projects\project` 的 **Windows PowerShell 5.1** 中执行（命令串联用 `;`，**不使用 `&&` / `||`**）。
@@ -34,7 +34,7 @@
 | **错词挖掘/巡检** | `scripts/mine_correction_rules.py` | 全库 SQLite 只读同音错词挖掘 + 人工校对历史（`subtitle_edits`）AI 错词巡检打包（`--ai-audit`） | `.venv` | 否（纯只读） | 否 |
 | **场次映射** | `sixiwanzi_corpus/sessions.py`（`run.py rebuild-sessions` / `assign-session`） | 全局直播场次映射索引（`live_sessions` + `session_video_segments` + 扁平只读视图 `v_session_manifest`），支持跨 BV 同场归档、单 BV 拆多场、增量自动归类、人工加锁与差量热同步上云 | `.venv` | 是（`--dry-run` 只读） | 否 |
 | **统一 CLI** | `sixiwanzi_corpus/cli.py`（`run.py`） | 全功能 CLI 入口（登录、元信息抓取、声纹、场次映射、纠错、索引优化、检索、可见性、本地 Web/校对台） | `.venv` | 视子命令 | 仅声纹/补录 |
-| **公开前端与只读 API** | `frontend/`（含 `images/*.webp`）+ `backend/routers/public.py` + `sixiwanzi_corpus/search.py` | 三层日系画报风公开检索站（浅色/深色双模式、按场次聚合 `/search/grouped`、全量场次目录 `/sessions/catalog`、单场分段 `/sessions/{id}`、流式导出 `/search/export` CSV、上下文视频对照弹窗与可选全库下载/评论区链接） | `.venv` / 静态托管 | 否（严格只读） | 否 |
+| **公开前端与只读 API** | `frontend/`（含 `images/*.webp`）+ `backend/routers/public.py` + `sixiwanzi_corpus/search.py` | 三层日系画报风公开检索站（浅色/深色双模式、按场次聚合 `/search/grouped`、全量场次目录 `/sessions/catalog`、单场分段 `/sessions/{id}`、`session_id` 索引预解析防全表扫描、流式导出 `/search/export` CSV、上下文视频对照弹窗与可选全库下载/评论区链接） | `.venv` / 静态托管 | 否（严格只读） | 否 |
 | **云端同步** | `scripts/sync_to_cloud.ps1` / `scripts/deploy_code_only.ps1` | 本地主库差量热同步上云（已接入 `auto_sync.ps1` 阶段 4，支持 `-SyncOnly -NonInteractive`）/ 仅发布代码与公告 | 自动切换 / SSH | 本地+云端 | 可选（`-SyncOnly` 不占） |
 | **云端开关** | 云主机 `/usr/local/bin/sixiwanzi-site` | 一键切换云端 Nginx 公网 HTTPS 开放（`open`）、防爬闭站（`close`，80 断连 `444` / 443 拒绝 TLS 握手，不影响 SSH 同步）与状态查询（`status`） | 云端 SSH | 否 | 否 |
 
