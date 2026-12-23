@@ -92,7 +92,6 @@ def build_public_router(db: CorpusDB, cfg: AppConfig, search_svc: SearchService)
                 "github_url": os.getenv(
                     "ZJ_GITHUB_URL", "https://github.com/M1NGrr/SiXiWanZi-Database-Test"
                 ),
-                "full_db_download_url": os.getenv("ZJ_FULL_DB_DOWNLOAD_URL", ""),
                 "feedback_video_url": os.getenv("ZJ_FEEDBACK_VIDEO_URL", ""),
                 "upstream_author_name": "没品人类之一",
                 "upstream_author_url": "https://space.bilibili.com/396896138",

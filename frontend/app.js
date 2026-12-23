@@ -44,7 +44,6 @@
   const external = ' target="_blank" rel="noopener noreferrer"';
 
   // ---- Site Links & Configurable URLs ----
-  let fullDbDownloadUrl = String(CFG.FULL_DB_DOWNLOAD_URL || '').trim();
   let feedbackVideoUrl = String(CFG.FEEDBACK_VIDEO_URL || '').trim();
 
   function applyFeedbackVideoLink(url) {
@@ -71,9 +70,6 @@
     const upAuthor = String(CFG.UPSTREAM_AUTHOR_NAME || site.upstream_author_name || '没品人类之一').trim();
     const upAuthorUrl = String(CFG.UPSTREAM_AUTHOR_URL || site.upstream_author_url || 'https://space.bilibili.com/396896138').trim();
 
-    if (!fullDbDownloadUrl && site.full_db_download_url) {
-      fullDbDownloadUrl = String(site.full_db_download_url).trim();
-    }
     if (!feedbackVideoUrl && site.feedback_video_url) {
       applyFeedbackVideoLink(site.feedback_video_url);
     }
@@ -87,6 +83,11 @@
     if (guideAuthor) {
       guideAuthor.textContent = authorName;
       guideAuthor.href = authorUrl || githubUrl;
+    }
+    const guideDbContact = el('guideDbContactLink');
+    if (guideDbContact) {
+      guideDbContact.textContent = authorName + ' ↗';
+      guideDbContact.href = authorUrl || githubUrl;
     }
     const modalGh = el('modalGithubLink');
     if (modalGh) {
@@ -593,16 +594,7 @@
   }
 
   el('guideButton').onclick = () => {
-    el('dbNotice').textContent = '';
     show('guide');
-  };
-  el('downloadDb').onclick = () => {
-    if (fullDbDownloadUrl) {
-      window.open(fullDbDownloadUrl, '_blank', 'noopener,noreferrer');
-      return;
-    }
-    el('dbNotice').textContent = '全库网盘 / 直链尚未配置，维护者上传后将在此开放一键下载（sixiwanzi_subtitles.db）。';
-    el('guide').scrollTop = el('guide').scrollHeight;
   };
   el('filterButton').onclick = () => {
     fuzzy.checked = state.expand;

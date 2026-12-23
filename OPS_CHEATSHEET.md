@@ -434,7 +434,7 @@ $env:PYTHONIOENCODING = "utf-8"
 
 - **项目位置**：`backend/app.py` + `backend/routers/admin.py` + `backend/debug_console.html`（通过 `run.py serve` 启动，使用 `.venv`）
 - **作用与内容**：启动本地 FastAPI 后端与前端界面：
-  - 公开检索页：`http://127.0.0.1:8000/`（三层日系画报风纯静态站点，FastAPI 自动挂载 `/images`、`/styles.css`、`/app.js`、`/config.js`；使用说明中的「全库下载」与「B站视频评论区」直链可在 `frontend/config.js` 的 `FULL_DB_DOWNLOAD_URL` / `FEEDBACK_VIDEO_URL` 或环境变量 `ZJ_FULL_DB_DOWNLOAD_URL` / `ZJ_FEEDBACK_VIDEO_URL` 中按需配置）
+  - 公开检索页：`http://127.0.0.1:8000/`（三层日系画报风纯静态站点，FastAPI 自动挂载 `/images`、`/styles.css`、`/app.js`、`/config.js`；使用说明中「B站视频评论区」直链可在 `frontend/config.js` 的 `FEEDBACK_VIDEO_URL` 或环境变量 `ZJ_FEEDBACK_VIDEO_URL` 中按需配置；原公开「全库下载」入口已移除，改为引导 B 站私信联系维护者获取）
   - 逐条、聚合、展开与 CSV 先按场次的开播日、成员及 `scene_type` 筛分 P，空开播日回退至投稿日，未映射分 P 回退至视频归属与 BV。按 `session_id` 计场，场内依播放顺序排列。单场、单 BV 或不超过 32 个分 P 时，FTS5 限定各分 P 的 `MIN(id)..MAX(id)`，再核对 `(bvid,page)`。宽范围按命中汇总，低频复用明细，高频仅重读当前页分 P。
   - 成员按回放归属筛选（含该主播直播间团播），团播单选只看团播，多选取并集，五项全选归一为「全部」（不传 `up_name`）。「已识别主播」使用 `speaker_source=host_verified`，含混音，排除无关音轨与未识别片段。旧 `host` 保留未识别。首页成员看 `visible_lines`，隐藏分 P 上下文返回 404。
   - 只读验收使用 SQLite URI `mode=ro` 和 `PRAGMA query_only=ON`。2026-12-23 本地快照共 6,596,682 句可见字幕。开播日 `2026-12-20` 为 3 场 9,577 句，`2024-12-31` 团播为 4 场 25,893 句，次日团播为 0。三组逐条、聚合与 CSV 计数一致。

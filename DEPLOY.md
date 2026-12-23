@@ -20,8 +20,8 @@ git push -u origin main
 ```
 
 3. 推完后，按需填写站点配置，前端「使用说明」与「关于与致谢」会自动生效：
-   - 前端：[frontend/config.js](frontend/config.js) 中的 `GITHUB_REPO_URL`、`AUTHOR_NAME`、`AUTHOR_HOME_URL`，以及可选的 `FULL_DB_DOWNLOAD_URL`（全库下载直链）、`FEEDBACK_VIDEO_URL`（B 站介绍视频评论区链接）
-   - 或云端环境变量：`ZJ_GITHUB_URL`、`ZJ_AUTHOR_NAME`、`ZJ_AUTHOR_BILI_URL`、`ZJ_FULL_DB_DOWNLOAD_URL`、`ZJ_FEEDBACK_VIDEO_URL`
+   - 前端：[frontend/config.js](frontend/config.js) 中的 `GITHUB_REPO_URL`、`AUTHOR_NAME`、`AUTHOR_HOME_URL`，以及可选的 `FEEDBACK_VIDEO_URL`（B 站介绍视频评论区链接）
+   - 或云端环境变量：`ZJ_GITHUB_URL`、`ZJ_AUTHOR_NAME`、`ZJ_AUTHOR_BILI_URL`、`ZJ_FEEDBACK_VIDEO_URL`
 
 ---
 

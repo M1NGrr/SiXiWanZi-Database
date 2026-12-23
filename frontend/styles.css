@@ -207,13 +207,11 @@ footer{font-size:12px}.tools{max-width:210px}
 .technology li+li{margin-top:7px}
 .technology b{margin-right:.7em}
 .technology span{white-space:nowrap}
-.accuracy a,#feedbackVideo{text-decoration:underline;text-underline-offset:3px}
-.db-download{margin-top:24px;padding-top:17px;border-top:1px solid}
-#guide .db-download h4{font-size:17px}
-.db-download p{font-size:13px;color:var(--gray);overflow-wrap:anywhere}
-#downloadDb{margin:13px 0 0;background:var(--ink);color:var(--paper);border:1px solid var(--ink);padding:6px 16px;letter-spacing:.04em}
-#downloadDb:hover{background:transparent;color:var(--ink)}
-#dbNotice:not(:empty){margin-top:9px;color:var(--ink)}
+.accuracy a,.db-contact a,#feedbackVideo{text-decoration:underline;text-underline-offset:3px}
+.db-contact{margin-top:24px;padding-top:17px;border-top:1px solid}
+#guide .db-contact h4{font-size:16px;margin-bottom:6px}
+.db-contact p{font-size:13px;color:var(--gray);overflow-wrap:anywhere}
+.db-contact a{color:var(--ink);font-weight:600}
 @media(max-width:540px){
  #guide{max-height:92svh;line-height:1.65;padding-bottom:22px}
  #guide li{padding-left:28px}
