@@ -132,8 +132,39 @@ class SearchService:
     def __init__(self, db: CorpusDB):
         self.db = db
 
+    def _resolve_session_pairs(
+        self, conn: Any, session_id: str
+    ) -> List[Tuple[str, int]]:
+        """将 session_id 解析为有序 (bvid, page) 列表，避免对 subtitles 做全表 LEFT JOIN 扫描."""
+        rows = conn.execute(
+            """
+            SELECT bvid, page
+              FROM session_video_segments
+             WHERE session_id = ?
+             ORDER BY segment_order ASC, page ASC
+            """,
+            (session_id,),
+        ).fetchall()
+        return [(str(r["bvid"]), int(r["page"])) for r in rows]
+
+    @staticmethod
+    def _build_pairs_predicate(pairs: Sequence[Tuple[str, int]]) -> Tuple[str, List[Any]]:
+        if len(pairs) == 1:
+            bv, pg = pairs[0]
+            return "(s.bvid = ? AND s.page = ?)", [bv, pg]
+        expr = "(" + " OR ".join("(s.bvid = ? AND s.page = ?)" for _ in pairs) + ")"
+        params: List[Any] = []
+        for bv, pg in pairs:
+            params.extend([bv, pg])
+        return expr, params
+
     def _build_filter_sql(
-        self, req: SearchQuery
+        self,
+        req: SearchQuery,
+        *,
+        conn: Any = None,
+        prefer_exists_fts: bool = False,
+        bare_subtitles: bool = False,
     ) -> Tuple[str, str, List[Any], str, Dict[str, List[str]], bool, str, bool]:
         """构建公共的 FROM / WHERE / params 片段，供平铺检索、场次聚合检索与 CSV 导出复用."""
         fts_expr, fuzzy_expanded = build_fuzzy_fts_query(req.q, fuzzy=req.fuzzy)
@@ -201,31 +232,60 @@ class SearchService:
             params.append(int(req.part_page))
 
         if req.session_id:
-            where_clauses.append("COALESCE(m.session_id, s.bvid) = ?")
-            params.append(req.session_id.strip())
+            sid = req.session_id.strip()
+            if conn is not None:
+                pairs = self._resolve_session_pairs(conn, sid)
+            else:
+                with self.db.session() as tmp_conn:
+                    pairs = self._resolve_session_pairs(tmp_conn, sid)
+            if pairs:
+                pred, p_vals = self._build_pairs_predicate(pairs)
+                where_clauses.append(pred)
+                params.extend(p_vals)
+            else:
+                # 兜底：未建 live_sessions 时直接按 bvid 命中 idx_subtitles_bvid_page_start
+                where_clauses.append("s.bvid = ?")
+                params.append(sid)
 
         use_fts = bool(fts_expr)
         if has_q and not use_fts:
             where_clauses.append("s.content LIKE ?")
             params.append(f"%{req.q.strip()}%")
 
-        if use_fts:
-            from_sql = """
-                FROM subtitles_fts f
-                CROSS JOIN subtitles s ON s.id = f.rowid
+        # 锁定单场(session_id)或单视频(bvid)且非按 bm25 排序时，改由 idx_subtitles_bvid_page_start
+        # 驱动并通过 EXISTS 探查 FTS5，避免搜高频词（如「好」）时先扫全库 50 万+ 倒排记录
+        use_exists_fts = (
+            use_fts
+            and req.sort != "relevance"
+            and (prefer_exists_fts or bool(req.session_id) or bool(req.bvid))
+        )
+
+        joins_sql = (
+            ""
+            if bare_subtitles
+            else """
                 LEFT JOIN videos v ON v.bvid = s.bvid AND v.page = s.page
                 LEFT JOIN session_video_segments m ON m.bvid = s.bvid AND m.page = s.page
                 LEFT JOIN live_sessions ls ON ls.session_id = m.session_id
+            """
+        )
+
+        if use_exists_fts:
+            from_sql = f"FROM subtitles s {joins_sql}"
+            where_clauses.append(
+                "EXISTS (SELECT 1 FROM subtitles_fts f WHERE f.rowid = s.id AND subtitles_fts MATCH ?)"
+            )
+            params.append(fts_expr)
+        elif use_fts:
+            from_sql = f"""
+                FROM subtitles_fts f
+                CROSS JOIN subtitles s ON s.id = f.rowid
+                {joins_sql}
             """
             where_clauses.insert(0, "subtitles_fts MATCH ?")
             params.insert(0, fts_expr)
         else:
-            from_sql = """
-                FROM subtitles s
-                LEFT JOIN videos v ON v.bvid = s.bvid AND v.page = s.page
-                LEFT JOIN session_video_segments m ON m.bvid = s.bvid AND m.page = s.page
-                LEFT JOIN live_sessions ls ON ls.session_id = m.session_id
-            """
+            from_sql = f"FROM subtitles s {joins_sql}"
 
         where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
         resolved_scene = eff_scene or ("group" if (wants_group_union and not member_ups) else "all")
@@ -327,67 +387,150 @@ class SearchService:
         limit = max(1, min(200, int(req.limit)))
         offset = max(0, int(req.offset))
         ctx_n = max(0, min(10, int(req.context_lines)))
-
-        (
-            from_sql,
-            where_sql,
-            params,
-            fts_expr,
-            fuzzy_expanded,
-            use_fts,
-            eff_source,
-            _,
-        ) = self._build_filter_sql(req)
-
-        if use_fts and req.sort == "relevance":
-            order_sql = "ORDER BY bm25(subtitles_fts) ASC, COALESCE(ls.live_start_time, s.pub_date) DESC, s.start_sec ASC"
-        elif req.sort == "date_asc":
-            order_sql = "ORDER BY COALESCE(ls.live_start_time, s.pub_date) ASC, COALESCE(m.segment_order, s.page) ASC, s.start_sec ASC, s.id ASC"
-        elif req.session_id:
-            order_sql = "ORDER BY COALESCE(m.segment_order, s.page) ASC, s.start_sec ASC, s.id ASC"
-        else:
-            order_sql = "ORDER BY COALESCE(ls.live_start_time, s.pub_date) DESC, COALESCE(m.segment_order, s.page) ASC, s.start_sec ASC, s.id ASC"
-
-        count_sql = f"SELECT COUNT(*), COUNT(DISTINCT COALESCE(m.session_id, s.bvid)) {from_sql} {where_sql}"
-        data_sql = f"""
-            SELECT
-                s.id,
-                s.up_name,
-                s.bvid,
-                s.page,
-                s.pub_date,
-                s.start_sec,
-                s.end_sec,
-                s.content,
-                s.scene_type,
-                s.is_visible,
-                s.source,
-                s.speaker_label,
-                s.speaker_name,
-                s.speaker_sim,
-                s.content_locked,
-                s.speaker_locked,
-                COALESCE(v.title, '') AS title,
-                COALESCE(v.part_title, '') AS part_title,
-                COALESCE(v.duration_sec, 0) AS video_duration_sec,
-                COALESCE(m.session_id, s.bvid) AS session_id,
-                COALESCE(m.segment_order, s.page) AS segment_order,
-                COALESCE(ls.session_title, v.title, '') AS session_title,
-                COALESCE(ls.live_date, s.pub_date) AS live_date,
-                COALESCE(ls.live_start_time, '') AS live_start_time,
-                COALESCE(ls.time_precision, 'date') AS time_precision,
-                COALESCE(ls.scene_type, s.scene_type) AS session_scene_type,
-                COALESCE(ls.up_name, s.up_name) AS session_up_name
-            {from_sql}
-            {where_sql}
-            {order_sql}
-            LIMIT ? OFFSET ?
-        """
+        has_q = bool(req.q and req.q.strip())
 
         with self.db.session() as conn:
-            cnt_row = conn.execute(count_sql, params).fetchone()
-            total = int(cnt_row[0])
-            sessions_total = int(cnt_row[1])
+            (
+                from_sql,
+                where_sql,
+                params,
+                fts_expr,
+                fuzzy_expanded,
+                use_fts,
+                eff_source,
+                _,
+            ) = self._build_filter_sql(req, conn=conn)
+
+            # 无关键词且未锁单场时，直接按 s.pub_date 排序命中 idx_subtitles_filter，避免对百万行做临时 B-Tree 排序
+            use_index_pub_order = (
+                (not use_fts) and (not req.session_id) and (not req.bvid)
+            )
+            if use_fts and req.sort == "relevance":
+                order_sql = "ORDER BY bm25(subtitles_fts) ASC, COALESCE(ls.live_start_time, s.pub_date) DESC, s.start_sec ASC"
+            elif req.session_id:
+                order_sql = "ORDER BY COALESCE(m.segment_order, s.page) ASC, s.start_sec ASC, s.id ASC"
+            elif use_index_pub_order and req.sort == "date_asc":
+                order_sql = "ORDER BY s.pub_date ASC, s.bvid ASC, s.page ASC, s.start_sec ASC"
+            elif use_index_pub_order:
+                order_sql = "ORDER BY s.pub_date DESC, s.bvid DESC, s.page ASC, s.start_sec ASC"
+            elif req.sort == "date_asc":
+                order_sql = "ORDER BY COALESCE(ls.live_start_time, s.pub_date) ASC, COALESCE(m.segment_order, s.page) ASC, s.start_sec ASC, s.id ASC"
+            else:
+                order_sql = "ORDER BY COALESCE(ls.live_start_time, s.pub_date) DESC, COALESCE(m.segment_order, s.page) ASC, s.start_sec ASC, s.id ASC"
+
+            if req.session_id:
+                bare_from, bare_where, bare_params, *_ = self._build_filter_sql(
+                    req, conn=conn, bare_subtitles=True
+                )
+                total = int(
+                    conn.execute(f"SELECT COUNT(*) {bare_from} {bare_where}", bare_params).fetchone()[0]
+                )
+                sessions_total = 1 if total > 0 else 0
+            elif (
+                (not has_q)
+                and (eff_source in ("", "all"))
+                and (not req.bvid)
+                and (req.part_page is None)
+                and (not req.include_hidden)
+                and int(conn.execute("SELECT COUNT(*) FROM live_sessions").fetchone()[0]) > 0
+            ):
+                # 无关键词全量/按成员/按日期浏览：直接从 4,200 行 videos+live_sessions 汇总计数（~2ms，避免扫 665 万行字幕）
+                s_where = ["v.is_visible = 1", "v.subtitle_status = 'ok'", "v.line_count > 0"]
+                s_params: List[Any] = []
+                eff_scene_c = (req.scene_type or "").strip().lower()
+                cleaned_ups_c = [u.strip() for u in (req.up_names or []) if u and u.strip()]
+                wants_group_c = any(u in ("团播", "group") for u in cleaned_ups_c)
+                member_ups_c = [u for u in cleaned_ups_c if u not in ("团播", "group")]
+                if wants_group_c and member_ups_c:
+                    ph = ",".join("?" for _ in member_ups_c)
+                    s_where.append(
+                        f"(v.scene_type = 'group' OR (v.up_name IN ({ph}) AND v.scene_type != 'group'))"
+                    )
+                    s_params.extend(member_ups_c)
+                elif wants_group_c:
+                    s_where.append("v.scene_type = 'group'")
+                elif member_ups_c:
+                    ph = ",".join("?" for _ in member_ups_c)
+                    s_where.append(f"v.up_name IN ({ph})")
+                    s_params.extend(member_ups_c)
+                    if eff_scene_c == "solo":
+                        s_where.append("v.scene_type != 'group'")
+                    elif eff_scene_c == "group":
+                        s_where.append("v.scene_type = 'group'")
+                else:
+                    if eff_scene_c == "solo":
+                        s_where.append("v.scene_type != 'group'")
+                    elif eff_scene_c == "group":
+                        s_where.append("v.scene_type = 'group'")
+                if req.date_from:
+                    s_where.append("v.pub_date >= ?")
+                    s_params.append(req.date_from.strip())
+                if req.date_to:
+                    s_where.append("v.pub_date <= ?")
+                    s_params.append(req.date_to.strip())
+                cnt_row = conn.execute(
+                    f"""
+                    SELECT COALESCE(SUM(v.line_count), 0),
+                           COUNT(DISTINCT COALESCE(m.session_id, v.bvid))
+                      FROM videos v
+                      LEFT JOIN session_video_segments m ON m.bvid = v.bvid AND m.page = v.page
+                     WHERE {' AND '.join(s_where)}
+                    """,
+                    s_params,
+                ).fetchone()
+                total = int(cnt_row[0])
+                sessions_total = int(cnt_row[1])
+            elif not use_fts and not req.bvid:
+                # 有 speaker_source 过滤但无关键词时，跳过 3 张 LEFT JOIN 仅扫单表 subtitles
+                bare_from, bare_where, bare_params, *_ = self._build_filter_sql(
+                    req, conn=conn, bare_subtitles=True
+                )
+                cnt_row = conn.execute(
+                    f"SELECT COUNT(*), COUNT(DISTINCT s.bvid) {bare_from} {bare_where}",
+                    bare_params,
+                ).fetchone()
+                total = int(cnt_row[0])
+                sessions_total = int(cnt_row[1])
+            else:
+                count_sql = f"SELECT COUNT(*), COUNT(DISTINCT COALESCE(m.session_id, s.bvid)) {from_sql} {where_sql}"
+                cnt_row = conn.execute(count_sql, params).fetchone()
+                total = int(cnt_row[0])
+                sessions_total = int(cnt_row[1])
+
+            data_sql = f"""
+                SELECT
+                    s.id,
+                    s.up_name,
+                    s.bvid,
+                    s.page,
+                    s.pub_date,
+                    s.start_sec,
+                    s.end_sec,
+                    s.content,
+                    s.scene_type,
+                    s.is_visible,
+                    s.source,
+                    s.speaker_label,
+                    s.speaker_name,
+                    s.speaker_sim,
+                    s.content_locked,
+                    s.speaker_locked,
+                    COALESCE(v.title, '') AS title,
+                    COALESCE(v.part_title, '') AS part_title,
+                    COALESCE(v.duration_sec, 0) AS video_duration_sec,
+                    COALESCE(m.session_id, s.bvid) AS session_id,
+                    COALESCE(m.segment_order, s.page) AS segment_order,
+                    COALESCE(ls.session_title, v.title, '') AS session_title,
+                    COALESCE(ls.live_date, s.pub_date) AS live_date,
+                    COALESCE(ls.live_start_time, '') AS live_start_time,
+                    COALESCE(ls.time_precision, 'date') AS time_precision,
+                    COALESCE(ls.scene_type, s.scene_type) AS session_scene_type,
+                    COALESCE(ls.up_name, s.up_name) AS session_up_name
+                {from_sql}
+                {where_sql}
+                {order_sql}
+                LIMIT ? OFFSET ?
+            """
             rows = conn.execute(data_sql, [*params, limit, offset]).fetchall()
 
             parts_map = self._load_session_parts_map(
@@ -517,28 +660,27 @@ class SearchService:
         limit = max(1, min(50, int(req.limit)))
         offset = max(0, int(req.offset))
         sample_k = max(1, min(10, int(sample_size)))
-
-        (
-            from_sql,
-            where_sql,
-            params,
-            fts_expr,
-            fuzzy_expanded,
-            use_fts,
-            eff_source,
-            _,
-        ) = self._build_filter_sql(req)
-
         has_q = bool(req.q and req.q.strip())
-        can_use_fast_session_path = (
-            (not has_q)
-            and (eff_source in ("", "all"))
-            and (not req.bvid)
-            and (not req.session_id)
-            and (req.part_page is None)
-        )
 
         with self.db.session() as conn:
+            (
+                from_sql,
+                where_sql,
+                params,
+                fts_expr,
+                fuzzy_expanded,
+                use_fts,
+                eff_source,
+                _,
+            ) = self._build_filter_sql(req, conn=conn)
+
+            can_use_fast_session_path = (
+                (not has_q)
+                and (eff_source in ("", "all"))
+                and (not req.bvid)
+                and (not req.session_id)
+                and (req.part_page is None)
+            )
             has_live_sessions = (
                 int(conn.execute("SELECT COUNT(*) FROM live_sessions").fetchone()[0]) > 0
             )
@@ -586,25 +728,89 @@ class SearchService:
                         else "ORDER BY ls.live_date DESC, ls.live_start_time DESC"
                     )
                 )
-                all_groups = conn.execute(
+                all_groups = [
+                    dict(r)
+                    for r in conn.execute(
+                        f"""
+                        SELECT ls.session_id AS sid,
+                               ls.up_name AS up_name,
+                               ls.live_date AS live_date,
+                               ls.live_start_time AS live_start_time,
+                               ls.time_precision AS time_precision,
+                               ls.session_title AS session_title,
+                               ls.scene_type AS scene_type,
+                               SUM(v.line_count) AS hit_count
+                          FROM live_sessions ls
+                          JOIN session_video_segments m ON m.session_id = ls.session_id
+                          JOIN videos v ON v.bvid = m.bvid AND v.page = m.page
+                         WHERE {' AND '.join(s_where)}
+                         GROUP BY ls.session_id
+                         {s_order}
+                        """,
+                        s_params,
+                    ).fetchall()
+                ]
+            elif not use_fts and has_live_sessions:
+                # 无关键词但含 speaker_source / bvid 过滤：先在纯 subtitles 表按 (bvid, page) 聚合，
+                # 避免在百万行上做 3 张 LEFT JOIN；再于内存中按 session_video_segments 归并到场次
+                bare_from, bare_where, bare_params, *_ = self._build_filter_sql(
+                    req, conn=conn, bare_subtitles=True
+                )
+                bp_rows = conn.execute(
                     f"""
-                    SELECT ls.session_id AS sid,
-                           ls.up_name AS up_name,
-                           ls.live_date AS live_date,
-                           ls.live_start_time AS live_start_time,
-                           ls.time_precision AS time_precision,
-                           ls.session_title AS session_title,
-                           ls.scene_type AS scene_type,
-                           SUM(v.line_count) AS hit_count
-                      FROM live_sessions ls
-                      JOIN session_video_segments m ON m.session_id = ls.session_id
-                      JOIN videos v ON v.bvid = m.bvid AND v.page = m.page
-                     WHERE {' AND '.join(s_where)}
-                     GROUP BY ls.session_id
-                     {s_order}
+                    SELECT s.bvid, s.page, COUNT(*) AS cnt,
+                           MAX(s.up_name) AS up_name,
+                           MAX(s.pub_date) AS pub_date,
+                           MAX(s.scene_type) AS scene_type
+                    {bare_from}
+                    {bare_where}
+                     GROUP BY s.bvid, s.page
                     """,
-                    s_params,
+                    bare_params,
                 ).fetchall()
+                seg_meta: Dict[Tuple[str, int], Dict[str, Any]] = {}
+                for sr in conn.execute(
+                    """
+                    SELECT m.bvid, m.page, ls.session_id, ls.up_name, ls.live_date,
+                           ls.live_start_time, ls.time_precision, ls.session_title, ls.scene_type
+                      FROM session_video_segments m
+                      JOIN live_sessions ls ON ls.session_id = m.session_id
+                    """
+                ).fetchall():
+                    seg_meta[(str(sr["bvid"]), int(sr["page"]))] = dict(sr)
+                rolled: Dict[str, Dict[str, Any]] = {}
+                for br in bp_rows:
+                    key = (str(br["bvid"]), int(br["page"]))
+                    sm = seg_meta.get(key)
+                    sid = str(sm["session_id"]) if sm else str(br["bvid"])
+                    if sid not in rolled:
+                        rolled[sid] = {
+                            "sid": sid,
+                            "up_name": str(sm["up_name"]) if sm else str(br["up_name"]),
+                            "live_date": str(sm["live_date"]) if sm else str(br["pub_date"]),
+                            "live_start_time": (
+                                str(sm["live_start_time"])
+                                if sm
+                                else f"{br['pub_date']} 00:00:00"
+                            ),
+                            "time_precision": str(sm["time_precision"]) if sm else "date",
+                            "session_title": str(sm["session_title"]) if sm else str(br["bvid"]),
+                            "scene_type": str(sm["scene_type"]) if sm else str(br["scene_type"] or "solo"),
+                            "hit_count": 0,
+                        }
+                    rolled[sid]["hit_count"] += int(br["cnt"])
+                all_groups = list(rolled.values())
+                if req.sort == "date_asc":
+                    all_groups.sort(key=lambda x: (x["live_start_time"], x["sid"]))
+                elif req.sort == "hits_desc":
+                    all_groups.sort(
+                        key=lambda x: (x["hit_count"], x["live_start_time"], x["sid"]),
+                        reverse=True,
+                    )
+                else:
+                    all_groups.sort(
+                        key=lambda x: (x["live_start_time"], x["sid"]), reverse=True
+                    )
             else:
                 g_order = (
                     "ORDER BY sort_time ASC, sid ASC"
@@ -615,24 +821,27 @@ class SearchService:
                         else "ORDER BY sort_time DESC, sid DESC"
                     )
                 )
-                all_groups = conn.execute(
-                    f"""
-                    SELECT COALESCE(m.session_id, s.bvid) AS sid,
-                           COALESCE(MAX(ls.up_name), MAX(s.up_name)) AS up_name,
-                           COALESCE(MAX(ls.live_date), MAX(s.pub_date)) AS live_date,
-                           COALESCE(MAX(ls.live_start_time), MAX(s.pub_date) || ' 00:00:00') AS live_start_time,
-                           COALESCE(MAX(ls.time_precision), 'date') AS time_precision,
-                           COALESCE(MAX(ls.session_title), MAX(v.title), '') AS session_title,
-                           COALESCE(MAX(ls.scene_type), MAX(s.scene_type), 'solo') AS scene_type,
-                           COUNT(*) AS hit_count,
-                           COALESCE(MAX(ls.live_start_time), MAX(s.pub_date) || ' 00:00:00') AS sort_time
-                    {from_sql}
-                    {where_sql}
-                     GROUP BY sid
-                     {g_order}
-                    """,
-                    params,
-                ).fetchall()
+                all_groups = [
+                    dict(r)
+                    for r in conn.execute(
+                        f"""
+                        SELECT COALESCE(m.session_id, s.bvid) AS sid,
+                               COALESCE(MAX(ls.up_name), MAX(s.up_name)) AS up_name,
+                               COALESCE(MAX(ls.live_date), MAX(s.pub_date)) AS live_date,
+                               COALESCE(MAX(ls.live_start_time), MAX(s.pub_date) || ' 00:00:00') AS live_start_time,
+                               COALESCE(MAX(ls.time_precision), 'date') AS time_precision,
+                               COALESCE(MAX(ls.session_title), MAX(v.title), '') AS session_title,
+                               COALESCE(MAX(ls.scene_type), MAX(s.scene_type), 'solo') AS scene_type,
+                               COUNT(*) AS hit_count,
+                               COALESCE(MAX(ls.live_start_time), MAX(s.pub_date) || ' 00:00:00') AS sort_time
+                        {from_sql}
+                        {where_sql}
+                         GROUP BY sid
+                         {g_order}
+                        """,
+                        params,
+                    ).fetchall()
+                ]
 
             total_sessions = len(all_groups)
             total_lines = sum(int(r["hit_count"]) for r in all_groups)
@@ -648,38 +857,50 @@ class SearchService:
                     (p["bvid"], int(p["page"])): int(p.get("offset_sec", 0))
                     for p in parts
                 }
+                order_lookup = {
+                    (p["bvid"], int(p["page"])): int(p.get("segment_order", p["page"]))
+                    for p in parts
+                }
                 label_lookup = {
                     (p["bvid"], int(p["page"])): p["label"] for p in parts
                 }
                 is_multi_bv = len({p["bvid"] for p in parts}) > 1
 
                 # 为当前场次挑选最多 sample_k 条跨时段代表性命中（首、时间中点、尾）
-                if can_use_fast_session_path and has_live_sessions:
-                    cand_rows = conn.execute(
-                        """
-                        SELECT s.id, s.bvid, s.page, s.start_sec
-                          FROM session_video_segments m
-                          JOIN subtitles s ON s.bvid = m.bvid AND s.page = m.page
-                         WHERE m.session_id = ? AND s.is_visible = 1
-                         ORDER BY m.segment_order ASC, s.start_sec ASC, s.id ASC
-                        """,
-                        (sid,),
-                    ).fetchall()
-                else:
-                    sub_where = (
-                        f"{where_sql} AND COALESCE(m.session_id, s.bvid) = ?"
-                        if where_sql
-                        else "WHERE COALESCE(m.session_id, s.bvid) = ?"
+                # 统一走单场显式 (bvid, page) 索引 + EXISTS FTS5 探查，杜绝全库重复扫描
+                sub_req = SearchQuery(
+                    q=req.q,
+                    up_names=req.up_names,
+                    scene_type=req.scene_type,
+                    date_from=req.date_from,
+                    date_to=req.date_to,
+                    bvid=req.bvid,
+                    session_id=sid,
+                    part_page=req.part_page,
+                    include_hidden=req.include_hidden,
+                    host_only=req.host_only,
+                    speaker_source=req.speaker_source,
+                    fuzzy=req.fuzzy,
+                    sort="date_asc",
+                )
+                sub_from, sub_where, sub_params, *_ = self._build_filter_sql(
+                    sub_req, conn=conn, prefer_exists_fts=True, bare_subtitles=True
+                )
+                cand_rows = conn.execute(
+                    f"""
+                    SELECT s.id, s.bvid, s.page, s.start_sec
+                    {sub_from}
+                    {sub_where}
+                    """,
+                    sub_params,
+                ).fetchall()
+                cand_rows.sort(
+                    key=lambda x: (
+                        order_lookup.get((str(x["bvid"]), int(x["page"])), int(x["page"])),
+                        float(x["start_sec"]),
+                        int(x["id"]),
                     )
-                    cand_rows = conn.execute(
-                        f"""
-                        SELECT s.id, s.bvid, s.page, s.start_sec
-                        {from_sql}
-                        {sub_where}
-                         ORDER BY COALESCE(m.segment_order, s.page) ASC, s.start_sec ASC, s.id ASC
-                        """,
-                        [*params, sid],
-                    ).fetchall()
+                )
 
                 if len(cand_rows) <= sample_k:
                     picked_ids = [int(x["id"]) for x in cand_rows]
@@ -1034,28 +1255,41 @@ class SearchService:
         self, req: SearchQuery, *, max_rows: int = 50000
     ) -> Tuple[int, bool, Iterator[bytes]]:
         """生成当前检索条件下的 UTF-8 BOM RFC-4180 CSV 流（最多导出 max_rows 条以保护服务内存）."""
-        (
-            from_sql,
-            where_sql,
-            params,
-            _,
-            _,
-            use_fts,
-            _,
-            _,
-        ) = self._build_filter_sql(req)
+        cap = max(1, min(100000, int(max_rows)))
+        with self.db.session() as conn:
+            (
+                from_sql,
+                where_sql,
+                params,
+                _,
+                _,
+                use_fts,
+                _,
+                _,
+            ) = self._build_filter_sql(req, conn=conn)
+            bare_from, bare_where, bare_params, *_ = self._build_filter_sql(
+                req, conn=conn, bare_subtitles=True
+            )
+            total = int(
+                conn.execute(f"SELECT COUNT(*) {bare_from} {bare_where}", bare_params).fetchone()[0]
+            )
 
+        use_index_pub_order = (
+            (not use_fts) and (not req.session_id) and (not req.bvid)
+        )
         if use_fts and req.sort == "relevance":
             order_sql = "ORDER BY bm25(subtitles_fts) ASC, COALESCE(ls.live_start_time, s.pub_date) DESC, s.start_sec ASC"
-        elif req.sort == "date_asc":
-            order_sql = "ORDER BY COALESCE(ls.live_start_time, s.pub_date) ASC, COALESCE(m.segment_order, s.page) ASC, s.start_sec ASC, s.id ASC"
         elif req.session_id:
             order_sql = "ORDER BY COALESCE(m.segment_order, s.page) ASC, s.start_sec ASC, s.id ASC"
+        elif use_index_pub_order and req.sort == "date_asc":
+            order_sql = "ORDER BY s.pub_date ASC, s.bvid ASC, s.page ASC, s.start_sec ASC"
+        elif use_index_pub_order:
+            order_sql = "ORDER BY s.pub_date DESC, s.bvid DESC, s.page ASC, s.start_sec ASC"
+        elif req.sort == "date_asc":
+            order_sql = "ORDER BY COALESCE(ls.live_start_time, s.pub_date) ASC, COALESCE(m.segment_order, s.page) ASC, s.start_sec ASC, s.id ASC"
         else:
             order_sql = "ORDER BY COALESCE(ls.live_start_time, s.pub_date) DESC, COALESCE(m.segment_order, s.page) ASC, s.start_sec ASC, s.id ASC"
 
-        cap = max(1, min(100000, int(max_rows)))
-        count_sql = f"SELECT COUNT(*) {from_sql} {where_sql}"
         data_sql = f"""
             SELECT
                 s.up_name,
@@ -1079,9 +1313,6 @@ class SearchService:
             {order_sql}
             LIMIT ?
         """
-
-        with self.db.session() as conn:
-            total = int(conn.execute(count_sql, params).fetchone()[0])
         truncated = total > cap
 
         def _gen() -> Iterator[bytes]:
