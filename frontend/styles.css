@@ -523,10 +523,12 @@ footer{font-size:12px}.tools{max-width:210px}
 .context-body{display:grid;grid-template-columns:54% 46%;min-height:0}
 .context-body>*{min-width:0;min-height:0}
 .transcript{display:grid;grid-template-rows:auto minmax(0,1fr)}
-.context-tools{padding:0 20px;border-bottom:1px solid var(--hair);gap:22px}
+.context-tools{padding:0 20px;border-bottom:1px solid var(--hair);gap:18px;flex-wrap:wrap}
 .context-tools>button{height:56px;font-size:14px;color:var(--soft);white-space:nowrap}
 .context-tools>button[aria-pressed=true]{box-shadow:inset 0 -3px var(--ink);color:var(--ink);font-weight:600}
+#matchedLines:disabled{opacity:.45;cursor:default}
 #matchedLines b{font:600 13px var(--mono)}
+.match-source{font-size:12px;line-height:1.3;padding:2px 8px;border:1px solid var(--hair);background:var(--tint);color:var(--soft);white-space:nowrap}
 .seek-tools{margin-left:auto}
 .seek-tools button,.sync-bar :is(button,a){min-height:32px;border:1px solid var(--stroke);padding:0 10px;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center}
 .seek-tools button:disabled{opacity:.4;cursor:default}
@@ -602,6 +604,7 @@ footer{font-size:12px}.tools{max-width:210px}
  .cue-row{grid-template-columns:4ch auto 1fr;gap:4px 12px;padding:10px 12px}
  .cue-text{grid-column:2/-1;font-size:14px}
  .cue-time,.cue-no,#matchedLines b{font-size:12px}
+ .match-source{font-size:11px;padding:1px 6px}
  .seek-tools button{padding:0 6px;font-size:12px}
  #prevHit,#nextHit{width:30px}
  #locateLine{margin-left:6px}

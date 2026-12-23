@@ -128,6 +128,7 @@
    <div class="context-tools">
     <button id="allLines" aria-pressed="true">全部</button>
     <button id="matchedLines" aria-pressed="false">仅匹配 <b></b></button>
+    <span id="matchSource" class="match-source" hidden></span>
     <div class="seek-tools">
      <button id="prevHit" title="上一条命中" aria-label="上一条命中">↑</button>
      <button id="nextHit" title="下一条命中" aria-label="下一条命中">↓</button>
@@ -187,7 +188,7 @@
   <li><h4>搜台词与热梗</h4><p>输入关键词后回车，空格分隔的多个词需在同一条字幕中出现。结果默认按直播场次聚合，可一键切换到「逐条」浏览。</p></li>
   <li><h4>多维筛选与同音扩展</h4><p>按回放归属选择成员，含该主播直播间团播。日期按开播日筛选。输入场次标题或日期可实时联想。默认开启同音词与别称扩展，触发后可在结果页点「仅搜原词」。</p></li>
   <li><h4>声音来源</h4><p>「全部」保留所有可见字幕。「已识别主播」含混音，排除无关音轨与未识别片段。「无关音轨」只看外部声音。</p></li>
-  <li><h4>视频对照与空降 B 站</h4><p>点「在上下文中查看」可对照本分 P 的字幕和视频。暂停视频时请同时点「暂停字幕计时」，恢复播放后点「继续字幕计时」。点击台词可重新校准，点「跳转B站」直达对应分 P 和时间点。</p></li>
+  <li><h4>视频对照与空降 B 站</h4><p>点「在上下文中查看」可对照本分 P 的字幕和视频，「仅匹配」同步沿用当前的多词检索与声音来源筛选。暂停视频时请同时点「暂停字幕计时」，恢复播放后点「继续字幕计时」。点击台词可重新校准，点「跳转B站」直达对应分 P 和时间点。</p></li>
   <li><h4>全场阅读与一键导出</h4><p>点直播标题或「全场时间轴」，按分 P 顺序阅读整场字幕，随时可点「返回」回到原检索位置。点「全列表导出」可下载当前筛选的前 50,000 条字幕，CSV 表格含场次、直播时间、时间戳与 B 站链接。</p></li>
  </ol>
  <aside class="accuracy" aria-labelledby="accuracyTitle">

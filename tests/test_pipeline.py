@@ -4004,6 +4004,124 @@ def test_public_frontend_search_contract():
     assert js.index("resetResults(actualMode)") < js.index("await fetch(apiUrl(endpoint")
     assert "renderControls(mode);" in js and "signal.aborted" in js
     assert "state.sort === 2) state.sort = 0" in js
+    # Round 2 contracts: N1/N2 backend matched_ids + matchSource + N3 restoreGroups/restorePosition/batch<=200
+    assert 'id="matchSource"' in html and ".match-source" in css
+    assert "payload.matched_ids" in js and "lastAppliedQuery" in js
+    assert "restoreGroups(" in js and "restorePosition(" in js and "resultPosition(" in js
+    assert "Math.min(200," in js and "anchorSessionId" in js and "anchorTop" in js
+
+
+def test_public_search_index_two_layers_overlap_hidden_and_invalidation(public_search_db, monkeypatch):
+    from sixiwanzi_corpus import search as search_mod
+    from sixiwanzi_corpus.search_index import IndexCache, _ranges, read_connection
+
+    monkeypatch.setattr(search_mod, "_PART_LIMIT", 1)
+    monkeypatch.setattr(search_mod, "_HIT_LIMIT", 2)
+
+    # 1. 基线（强制无索引回退 SQL）
+    svc_sql = SearchService(public_search_db)
+    monkeypatch.setattr(svc_sql, "_begin", lambda conn: (conn.execute("BEGIN"), None)[1])
+
+    queries = [
+        SearchQuery(q="谢谢", sort="date_desc"),
+        SearchQuery(q="谢谢", sort="date_asc"),
+        SearchQuery(q="谢谢", speaker_source="host_verified"),
+        SearchQuery(q="谢谢", speaker_source="external"),
+        SearchQuery(q="谢谢", speaker_source="unknown"),
+        SearchQuery(q="谢谢", speaker_source="host"),
+        SearchQuery(q="谢谢", include_hidden=True),
+        SearchQuery(speaker_source="host_verified"),
+        SearchQuery(speaker_source="external"),
+        SearchQuery(speaker_source="unknown"),
+    ]
+    baseline_flat = [svc_sql.search(q)["items"] for q in queries]
+    baseline_grp = [
+        [(g["session_id"], g["hit_count"], [s["id"] for s in g["samples"]])
+         for g in svc_sql.search_grouped(q, sample_size=3)["groups"]]
+        for q in queries
+    ]
+    _, _, sql_chunks = svc_sql.export_csv_chunks(SearchQuery(q="谢谢", speaker_source="host_verified"))
+    baseline_csv = b"".join(sql_chunks)
+
+    # 2. 第一层仅分 P 范围索引（含区间重叠拆分与局部隐藏回退）
+    svc_idx = SearchService(public_search_db)
+    cache = IndexCache.for_path(public_search_db.db_path)
+    ver = cache.version()
+    with read_connection(public_search_db.db_path) as rconn:
+        rconn.execute("BEGIN")
+        layer1 = _ranges(rconn, ver)
+    assert len(layer1.by_part[("A", 1)]) == 2  # A1 因重分句跨越其他分 P，应拆分为 2 个真实归属子区间
+    assert ("A", 3) in layer1.hidden
+    cache.current = layer1
+    assert svc_idx.search(SearchQuery(q="谢谢"))["items"] == baseline_flat[0]
+    assert svc_idx.search(SearchQuery(q="谢谢", include_hidden=True))["items"] == baseline_flat[6]
+
+    # 3. 完整两层预热后（含分块 1-byte 声音与可见性索引），所有查询和 CSV 必须与 SQL 逐项完全一致
+    svc_idx.warmup(wait=True)
+    assert cache.current is not None and cache.current.blocks is not None and cache.current.counts is not None
+    for q, exp_flat, exp_grp in zip(queries, baseline_flat, baseline_grp):
+        assert svc_idx.search(q)["items"] == exp_flat
+        got_grp = [
+            (g["session_id"], g["hit_count"], [s["id"] for s in g["samples"]])
+            for g in svc_idx.search_grouped(q, sample_size=3)["groups"]
+        ]
+        assert got_grp == exp_grp
+    _, _, idx_chunks = svc_idx.export_csv_chunks(SearchQuery(q="谢谢", speaker_source="host_verified"))
+    assert b"".join(idx_chunks) == baseline_csv
+
+    # 4. 模拟 voiceprint_only 原地更新声纹（ID 不变）后，data_version 自动失效，立即返回新计数
+    with public_search_db.session() as conn:
+        conn.execute(
+            "UPDATE subtitles SET speaker_label = 'external' WHERE bvid = 'A' AND page = 1 AND speaker_label = 'host'"
+        )
+    assert svc_idx.search(SearchQuery(q="谢谢", speaker_source="host_verified"))["totals"]["lines"] == 7
+    svc_idx.warmup(wait=True)
+    assert svc_idx.search(SearchQuery(q="谢谢", speaker_source="host_verified"))["totals"]["lines"] == 7
+
+    # 5. 验证内存索引路径同样遵守 deadline 超时熔断
+    ticks = iter([0.0, 100.0])
+    monkeypatch.setattr(search_mod, "_monotonic", lambda: next(ticks, 100.0))
+    monkeypatch.setenv("ZJ_SEARCH_TIMEOUT_SEC", "1.0")
+    with pytest.raises(search_mod.SearchTimeoutError):
+        svc_idx.search(SearchQuery(q="谢谢"))
+
+
+def test_public_context_window_matched_ids_multiword_and_voice_source(public_search_db):
+    client = TestClient(create_app(db_path=public_search_db.db_path, enable_admin=False))
+
+    # 无条件：返回完整可见分 P，matched_ids 为空
+    r_none = client.get("/api/v1/videos/A/subtitles", params={"page": 1}).json()
+    assert r_none["count"] == 8 and r_none["matched_ids"] == []
+
+    # N1：多词 AND（无论词序）仅命中同时含两词的那 1 条，不再变成 OR 命中全部 8 条
+    r_and1 = client.get("/api/v1/videos/A/subtitles", params={"page": 1, "q": "家宝男 谢谢"}).json()
+    r_and2 = client.get("/api/v1/videos/A/subtitles", params={"page": 1, "q": "谢谢 家宝男"}).json()
+    assert len(r_and1["matched_ids"]) == 1 and r_and1["matched_ids"] == r_and2["matched_ids"]
+    hit_row = next(x for x in r_and1["items"] if x["id"] == r_and1["matched_ids"][0])
+    assert "家宝男" in hit_row["content"] and "谢谢" in hit_row["content"]
+
+    # N1 + 同音开关：开启同音命中「四喜丸子」，关闭同音为 0
+    r_f_on = client.get(
+        "/api/v1/videos/A/subtitles", params={"page": 1, "q": "四禧丸子 谢谢", "fuzzy": "true"}
+    ).json()
+    r_f_off = client.get(
+        "/api/v1/videos/A/subtitles", params={"page": 1, "q": "四禧丸子 谢谢", "fuzzy": "false"}
+    ).json()
+    assert len(r_f_on["matched_ids"]) == 1 and r_f_off["matched_ids"] == []
+
+    # N2：声音来源延续到上下文 matched_ids（有关键词 & 无关键词均精确匹配）
+    for src, expected_n in [("all", 8), ("host", 6), ("host_verified", 4), ("external", 2), ("unknown", 2)]:
+        r_q = client.get(
+            "/api/v1/videos/A/subtitles", params={"page": 1, "q": "谢谢", "speaker_source": src}
+        ).json()
+        assert len(r_q["matched_ids"]) == expected_n, src
+
+    r_noq_hv = client.get(
+        "/api/v1/videos/A/subtitles", params={"page": 1, "speaker_source": "host_verified"}
+    ).json()
+    assert len(r_noq_hv["matched_ids"]) == 4
+    by_id = {x["id"]: x["speaker_label"] for x in r_noq_hv["items"]}
+    assert {by_id[i] for i in r_noq_hv["matched_ids"]} == {"host", "mixed"}
 
 
 def test_public_search_timeout_progress_handler_and_http_504(public_search_db, monkeypatch):

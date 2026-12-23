@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -24,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from sixiwanzi_corpus import __version__ as CORPUS_VERSION
 from sixiwanzi_corpus.config import PROJECT_ROOT, load_config
 from sixiwanzi_corpus.db import CorpusDB
-from sixiwanzi_corpus.search import SearchTimeoutError
+from sixiwanzi_corpus.search import SearchService, SearchTimeoutError
 
 from .routers.admin import build_admin_router
 from .routers.public import build_public_router
@@ -56,8 +57,15 @@ def create_app(
     cfg = load_config(db_path=db_path)
     db = CorpusDB(cfg.db_path)
     db.init_db()
+    search = SearchService(db)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        search.warmup()
+        yield
 
     app = FastAPI(
+        lifespan=lifespan,
         title="四禧丸子直播语料库 - Backend API",
         version=CORPUS_VERSION,
         description=(
@@ -80,7 +88,7 @@ def create_app(
     def handle_search_timeout(_request: Request, exc: SearchTimeoutError) -> JSONResponse:
         return JSONResponse(status_code=504, content={"detail": str(exc)})
 
-    app.include_router(build_public_router(db, cfg))
+    app.include_router(build_public_router(db, cfg, search))
 
     # 2. 本地私有管理 API 与运维调试台（仅本地模式挂载，云端部署默认彻底关闭）
     if enable_admin:

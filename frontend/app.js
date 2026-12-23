@@ -703,6 +703,7 @@
   let lastActual = 0;
   let lastLockedDetail = null;
   let lastHighlightRegex = null;
+  let lastAppliedQuery = null;
   let lastFuzzyExpanded = null;
 
   const topOf = (y) => window.scrollTo({ top: y || 0, behavior: 'instant' });
@@ -710,16 +711,31 @@
   const cleanURL = location.href.split('#')[0];
   history.scrollRestoration = 'manual';
 
-  function save(y = scrollY) {
+  function resultPosition(trigger) {
+    const expanded = Object.fromEntries([...groupStateCache]
+      .filter(([, entry]) => entry.shown > 0)
+      .map(([sid, entry]) => [sid, entry.shown]));
+    const unit = trigger?.closest('.unit');
+    const line = unit ? null : trigger?.closest('.line');
+    const anchor = unit?.querySelector('.head') || line;
+    return {
+      expanded, anchorSessionId: unit?.dataset.group, anchorLineKey: line?.dataset.key,
+      anchorTop: anchor?.getBoundingClientRect().top,
+    };
+  }
+
+  function save(y = scrollY, restore = null) {
     if (enabled()) {
-      history.replaceState({ homeState, state: { ...state, ...snapshot() }, y }, '', cleanURL + '#results');
+      const values = { ...state, ...snapshot() };
+      if (restore && lastAppliedQuery) values.q = lastAppliedQuery.q;
+      history.replaceState({ homeState, state: values, y, restore }, '', cleanURL + '#results');
     } else {
       homeState = { ...snapshot(), y };
       history.replaceState({ homeState }, '', location.href);
     }
   }
 
-  function switchPage(on, values, y) {
+  function switchPage(on, values, y, restore = null) {
     clearTimeout(timer);
     timer = undefined;
     all('dialog[open]').forEach((d) => d.close());
@@ -740,7 +756,7 @@
       el('searchSlot').append(finder);
       el('modeSlot').append(mastActions);
       el('selectedFilters').prepend(chips);
-      calculate(y);
+      calculate(y, restore);
     } else {
       if (activeAbort) { activeAbort.abort(); activeAbort = null; }
       landing.querySelector('.frame').append(finder);
@@ -749,7 +765,7 @@
       el('stream').replaceChildren();
       topOf(y);
     }
-    if (!matchMedia('(prefers-reduced-motion:reduce)').matches) {
+    if (!restore && !matchMedia('(prefers-reduced-motion:reduce)').matches) {
       (on ? el('report') : landing).animate(
         [{ opacity: 0.4, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }],
         { duration: 240, easing: 'ease-out' }
@@ -757,9 +773,9 @@
     }
   }
 
-  function openResults(values) {
-    save();
-    const back = enabled() ? { q: query.value.trim() } : null;
+  function openResults(values, trigger) {
+    save(scrollY, enabled() ? resultPosition(trigger) : null);
+    const back = enabled() ? { q: lastAppliedQuery?.q ?? query.value.trim() } : null;
     const next = { ...defaults, ...values, page: 1, part: -1, back };
     history.pushState({ homeState, state: next, y: 0 }, '', cleanURL + '#results');
     switchPage(true, next, 0);
@@ -768,7 +784,7 @@
 
   function goHome(e) {
     e.preventDefault();
-    save();
+    save(scrollY, resultPosition());
     history.pushState({ homeState }, '', cleanURL + '#home');
     switchPage(false, homeState, homeState.y);
   }
@@ -782,7 +798,7 @@
   window.addEventListener('popstate', (e) => {
     const h = e.state;
     if (h?.homeState) homeState = h.homeState;
-    if (h?.state && location.hash === '#results') switchPage(true, h.state, h.y);
+    if (h?.state && location.hash === '#results') switchPage(true, h.state, h.y, h.restore);
     else if (enabled()) switchPage(false, homeState, homeState.y);
   });
 
@@ -796,6 +812,7 @@
     if (enabled()) {
       clearTimeout(timer);
       activeAbort?.abort();
+      if (history.state?.restore) save(0);
       timer = setTimeout(refresh, 240);
     }
   }
@@ -1064,6 +1081,7 @@
   }
 
   function resetResults(mode) {
+    lastAppliedQuery = null;
     lastCount = 0;
     lastPages = 1;
     lastHighlightRegex = lastFuzzyExpanded = lastLockedDetail = null;
@@ -1081,11 +1099,39 @@
     renderControls(mode);
   }
 
-  async function calculate(restoreY = 0) {
+  async function restoreGroups(restore, signal) {
+    const jobs = all('#stream .unit').filter((box) => restore.expanded?.[box.dataset.group] > 0);
+    async function worker() {
+      while (!signal.aborted && jobs.length) {
+        const box = jobs.shift();
+        await showBatch(box, restore.expanded[box.dataset.group], true);
+      }
+    }
+    await Promise.all([worker(), worker(), worker()]);
+  }
+
+  function restorePosition(restore, y) {
+    const anchor = restore.anchorLineKey
+      ? all('#stream .line').find((line) => line.dataset.key === restore.anchorLineKey)
+      : all('#stream .unit').find((box) => box.dataset.group === restore.anchorSessionId)?.querySelector('.head');
+    topOf(anchor && Number.isFinite(restore.anchorTop)
+      ? window.scrollY + (anchor.getBoundingClientRect().top - restore.anchorTop)
+      : y);
+  }
+
+  async function calculate(restoreY = 0, restore = null) {
     if (activeAbort) activeAbort.abort();
     const ctrl = new AbortController();
     activeAbort = ctrl;
     const { signal } = ctrl;
+    const interaction = new AbortController();
+    if (restore) {
+      for (const event of ['wheel', 'touchstart', 'keydown', 'click']) {
+        window.addEventListener(event, () => interaction.abort(), {
+          signal: interaction.signal, capture: true, passive: true,
+        });
+      }
+    }
 
     const q = query.value.trim();
     const isLocked = Boolean(session);
@@ -1119,6 +1165,8 @@
       }
 
       const params = buildCommonParams({ includeSort: true, actualMode, partObj });
+      const applied = { q: params.get('q') || '', expand: params.get('fuzzy') === 'true',
+        source: params.get('speaker_source') || 'all' };
       params.set('limit', String(limit));
       params.set('offset', String(offset));
 
@@ -1171,7 +1219,13 @@
       }
 
       renderPager(state.page, totalPages);
-      topOf(restoreY);
+      lastAppliedQuery = applied;
+      if (restore) {
+        if (actualMode === 0) await restoreGroups(restore, signal);
+        if (!signal.aborted && !interaction.signal.aborted) restorePosition(restore, restoreY);
+      } else {
+        topOf(restoreY);
+      }
     } catch (err) {
       if (signal.aborted || err.name === 'AbortError') return;
       el('stat').innerHTML = '<div><span class="caption">SEARCH ERROR</span><div class="totals">检索失败</div></div>';
@@ -1181,6 +1235,8 @@
         '<button data-retry>重试</button>' +
         (actualMode === 0 ? '<button data-option="view" data-value="1">改用逐条视图</button>' : '') +
         '</div>';
+    } finally {
+      interaction.abort();
     }
   }
 
@@ -1191,7 +1247,7 @@
   }
 
   // ---- Expand / Collapse More Hits in Grouped Mode ----
-  async function showBatch(box, targetShown) {
+  async function showBatch(box, targetShown, restoring = false) {
     const sid = box?.dataset.group;
     const entry = groupStateCache.get(sid);
     const signal = activeAbort?.signal;
@@ -1201,19 +1257,24 @@
     const stale = () => signal.aborted || entry.request !== token || groupStateCache.get(sid) !== entry;
     const parent = box.querySelector('.lines');
     const foldEl = box.querySelector('.fold');
+    if (!foldEl) return;
+    targetShown = Math.min(targetShown, entry.group.hit_count);
 
     if (targetShown === 0) {
       entry.shown = 0;
       parent.innerHTML = (entry.group.samples || []).map((it) => renderLineHtml(it, entry.group, false)).join('');
       foldEl.innerHTML = foldHtml(entry.group.hit_count, 0);
-      if (box.getBoundingClientRect().top < 0) box.scrollIntoView({ block: 'start', behavior: 'instant' });
+      if (!restoring) {
+        if (box.getBoundingClientRect().top < 0) box.scrollIntoView({ block: 'start', behavior: 'instant' });
+        save(scrollY, resultPosition(box));
+      }
       return;
     }
 
     const prevShown = entry.shown;
     if (entry.loaded.length < targetShown) {
       const btn = foldEl.querySelector('[data-more]');
-      if (btn) {
+      if (btn && !restoring) {
         btn.disabled = true;
         btn.textContent = '正在加载更多命中…';
       }
@@ -1221,13 +1282,21 @@
         const params = buildCommonParams({ includeSort: false, actualMode: 2 });
         params.set('session_id', sid);
         params.set('sort', 'date_asc');
-        params.set('limit', String(Math.max(30, targetShown - entry.loaded.length)));
-        params.set('offset', String(entry.loaded.length));
-        const res = await fetch(apiUrl('/api/v1/search?' + params.toString()), { signal });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const data = await res.json();
-        if (stale()) return;
-        entry.loaded.push(...(data.items || []));
+        while (entry.loaded.length < targetShown) {
+          const limit = Math.min(200, targetShown - entry.loaded.length);
+          params.set('limit', String(limit));
+          params.set('offset', String(entry.loaded.length));
+          const res = await fetch(apiUrl('/api/v1/search?' + params.toString()), { signal });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const data = await res.json();
+          if (stale()) return;
+          const items = data.items || [];
+          entry.loaded.push(...items);
+          if (items.length < limit || data.pagination?.has_more === false) {
+            entry.group.hit_count = entry.loaded.length;
+            break;
+          }
+        }
       } catch (err) {
         if (stale()) return;
         foldEl.innerHTML = foldHtml(entry.group.hit_count, prevShown);
@@ -1246,6 +1315,7 @@
     }
     entry.shown = actualShown;
     foldEl.innerHTML = foldHtml(entry.group.hit_count, actualShown);
+    if (!restoring) save(scrollY, resultPosition(box));
   }
 
   // ---- Full List CSV Export (Streaming Backend Endpoint) ----
@@ -1325,7 +1395,9 @@
   async function openContextModal(btn) {
     const row = btn.closest('.line');
     const info = row ? renderedLineCache.get(row.dataset.key) : null;
-    if (!info) return;
+    if (!info || !lastAppliedQuery) return;
+    const { q, expand, source } = lastAppliedQuery;
+    const highlight = lastHighlightRegex;
 
     stopPlayback();
     el('watchCurrent').hidden = true;
@@ -1343,7 +1415,7 @@
     el('contextTitle').textContent = info.session_title || info.bvid;
     el('contextPart').textContent = info.part_label || 'P' + info.page;
     el('contextDate').textContent = stamp(info);
-    for (const id of ['matchedLines', 'prevHit', 'nextHit']) el(id).hidden = true;
+    for (const id of ['matchedLines', 'prevHit', 'nextHit', 'matchSource']) el(id).hidden = true;
     cueList.innerHTML = '<div class="cue-loading">正在载入本分 P 完整字幕…</div>';
     unloadPlayer();
     player.classList.toggle('is-local', !info.is_external_playable);
@@ -1353,11 +1425,14 @@
     show('contextModal');
 
     try {
-      const cacheKey = `${info.bvid}:${info.page}`;
+      const cacheKey = JSON.stringify([info.bvid, info.page, q, expand, source]);
       let payload = partSubtitlesCache.get(cacheKey);
       if (!payload) {
+        const params = new URLSearchParams({
+          page: info.page, limit: 15000, q, fuzzy: expand, speaker_source: source,
+        });
         const res = await fetch(
-          apiUrl(`/api/v1/videos/${encodeURIComponent(info.bvid)}/subtitles?page=${info.page}&limit=15000`),
+          apiUrl(`/api/v1/videos/${encodeURIComponent(info.bvid)}/subtitles?${params}`),
           { signal: ctrl.signal }
         );
         if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -1368,6 +1443,19 @@
       if (ctrl.signal.aborted || !modal.open) return;
 
       const items = payload.items || [];
+      const filtered = Boolean(q) || source !== 'all';
+      const matched = new Set(payload.matched_ids);
+      const hits = [];
+      items.forEach((item, idx) => { if (matched.has(item.id)) hits.push(idx); });
+      el('matchSource').hidden = source === 'all';
+      el('matchSource').textContent = source === 'host_verified' ? '已识别主播' : '无关音轨';
+      el('matchedLines').querySelector('b').textContent = fmt(hits.length);
+      for (const id of ['matchedLines', 'prevHit', 'nextHit']) {
+        el(id).hidden = !filtered;
+        el(id).disabled = !hits.length;
+      }
+      el('allLines').setAttribute('aria-pressed', 'true');
+      el('matchedLines').setAttribute('aria-pressed', 'false');
       if (!items.length) {
         cueList.innerHTML = '<div class="cue-loading">本分 P 暂无可展示字幕。</div>';
         return;
@@ -1393,14 +1481,6 @@
         });
       }
 
-      const hits = [];
-      if (lastHighlightRegex) {
-        lines.forEach((x, idx) => {
-          lastHighlightRegex.lastIndex = 0;
-          if (lastHighlightRegex.test(x.content)) hits.push(idx);
-        });
-      }
-
       const duration = Math.max(
         Number(payload.video?.duration_sec || 0),
         Math.ceil(lines[lines.length - 1]?.end_sec || 0) + 5
@@ -1414,13 +1494,12 @@
         duration,
         playable,
         hits,
+        highlight,
         index: targetIdx,
         only: false,
         manualPaused: false,
         playerPaused: false,
       };
-      el('matchedLines').querySelector('b').textContent = fmt(hits.length);
-      for (const id of ['matchedLines', 'prevHit', 'nextHit']) el(id).hidden = !hits.length;
       el('watchCurrent').hidden = !playable;
       drawCues(false);
       seekCue(targetIdx);
@@ -1445,7 +1524,7 @@
           `<span class="cue-no">${i + 1}</span>` +
           `<span class="cue-time"><span>▶</span> ${formatHmsInt(l.start_sec)}</span>` +
           speakerTagFromItem(l) +
-          `<span class="cue-text">${highlightText(l.content)}</span>` +
+          `<span class="cue-text">${highlightText(l.content, c.highlight)}</span>` +
           `</button>`
         );
       })
@@ -1477,7 +1556,7 @@
     el('prevHit').disabled = !c.hits.length || i <= c.hits[0];
     el('nextHit').disabled = !c.hits.length || i >= c.hits.at(-1);
     el('nowMeta').innerHTML = `<time>${formatHmsInt(l.start_sec)}</time>${speakerTagFromItem(l)}`;
-    el('nowText').innerHTML = highlightText(l.content);
+    el('nowText').innerHTML = highlightText(l.content, c.highlight);
   }
 
   function unloadPlayer() {
@@ -1687,7 +1766,7 @@
     if (!b) return;
     const d = b.dataset;
     if (d.lock) {
-      openResults({ q: '', selected: [], session: d.lock, from: '', to: '', expand: state.expand });
+      openResults({ q: '', selected: [], session: d.lock, from: '', to: '', expand: state.expand }, b);
     } else if ('reset' in d) {
       selected = [];
       session = from = to = '';
@@ -1755,7 +1834,7 @@
 
   if (history.state?.state && location.hash === '#results') {
     homeState = history.state.homeState || homeState;
-    switchPage(true, history.state.state, history.state.y || 0);
+    switchPage(true, history.state.state, history.state.y || 0, history.state.restore);
   }
 
   hydrateStatsAndSite();

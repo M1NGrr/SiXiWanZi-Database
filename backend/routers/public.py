@@ -63,9 +63,8 @@ def _load_announcements() -> List[Dict[str, Any]]:
     return pinned + normal
 
 
-def build_public_router(db: CorpusDB, cfg: AppConfig) -> APIRouter:
+def build_public_router(db: CorpusDB, cfg: AppConfig, search_svc: SearchService) -> APIRouter:
     router = APIRouter(prefix="/api/v1", tags=["Public Read-Only API"])
-    search_svc = SearchService(db)
 
     @router.get("/health", summary="服务健康检查")
     def health() -> Dict[str, Any]:
@@ -330,6 +329,13 @@ def build_public_router(db: CorpusDB, cfg: AppConfig) -> APIRouter:
         start_sec: Optional[float] = Query(default=None, ge=0.0),
         end_sec: Optional[float] = Query(default=None, ge=0.0),
         limit: int = Query(default=200, ge=1, le=15000),
+        q: str = "",
+        fuzzy: bool = True,
+        host_only: bool = False,
+        speaker_source: Optional[str] = Query(
+            default=None, pattern="^(all|host|host_verified|external|unknown)$",
+            description=_SPEAKER_DESCRIPTION,
+        ),
     ) -> Dict[str, Any]:
         window = search_svc.get_subtitle_window(
             bvid=bvid,
@@ -337,6 +343,10 @@ def build_public_router(db: CorpusDB, cfg: AppConfig) -> APIRouter:
             start_sec=start_sec,
             end_sec=end_sec,
             limit=limit,
+            q=q,
+            fuzzy=fuzzy,
+            host_only=host_only,
+            speaker_source=speaker_source,
         )
 
         if window is None:

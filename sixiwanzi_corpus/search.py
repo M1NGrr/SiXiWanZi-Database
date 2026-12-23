@@ -9,14 +9,15 @@ import os
 import re
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from itertools import batched
+from itertools import batched, chain
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, cast
 
 from .db import CorpusDB, PART_METADATA_SQL, hidden_line_counts
 from .normalizer import build_fuzzy_fts_query
 from .oss_bridge import is_oss_bvid
+from .search_index import MASKS, VISIBLE, IndexCache, SearchIndex, read_connection, source_count
 
 
 class SearchTimeoutError(RuntimeError):
@@ -45,10 +46,10 @@ def _query_timeout(
     timeout_sec: float,
     *,
     step: Optional[int] = None,
-) -> Iterator[None]:
+) -> Iterator[Optional[float]]:
     """为只读 SQLite 查询附加 progress handler，防止慢查询在 HTTP 断开后继续占死 CPU."""
     if timeout_sec <= 0:
-        yield
+        yield None
         return
     eff_step = max(1, int(_PROGRESS_HANDLER_STEP if step is None else step))
     deadline = _monotonic() + timeout_sec
@@ -63,7 +64,7 @@ def _query_timeout(
 
     conn.set_progress_handler(_check_timeout, eff_step)
     try:
-        yield
+        yield deadline
     except sqlite3.OperationalError as exc:
         if timed_out or "interrupted" in str(exc).lower():
             raise SearchTimeoutError(
@@ -245,8 +246,12 @@ def _matching_parts(conn: Any, req: SearchQuery) -> Dict[_PartKey, Any]:
 class _SearchPlan:
     """在同一次读事务内共享分 P 计数、低频命中和页面范围读取。"""
 
-    def __init__(self, conn: Any, req: SearchQuery, *, rank_limit: int = 0):
+    def __init__(self, conn: Any, req: SearchQuery, *, rank_limit: int = 0,
+                 index: Optional[SearchIndex] = None, deadline: Optional[float] = None):
         self.conn = conn
+        self.index = index
+        self.deadline = deadline
+        self.include_hidden = req.include_hidden
         self.parts = _matching_parts(conn, req)
         self.expr, self.expanded = build_fuzzy_fts_query(req.q, fuzzy=req.fuzzy)
         self.source = (req.speaker_source or "").strip().lower() or ("host" if req.host_only else "all")
@@ -267,8 +272,15 @@ class _SearchPlan:
         self.ranked: Optional[List[int]] = None
         if self.parts:
             scoped = bool(req.bvid or req.session_id) or len(self.parts) <= _PART_LIMIT
-            if self.expr:
+            if (self.expr and index and not scoped and req.sort != "relevance"
+                    and self.source in MASKS and (self.source == "all" or index.blocks is not None)):
+                self._scan_index(index)
+            elif self.expr:
                 self._scan_fts(scoped, rank_limit if req.sort == "relevance" else 0)
+            elif not self.params and index and index.counts is not None and self.source in MASKS:
+                for key in self.parts:
+                    if key in index.counts:
+                        self.counts[key] = source_count(index.counts[key], self.source, req.include_hidden)
             elif not scoped and not self.params and self.source == "all":
                 hidden = {} if req.include_hidden else hidden_line_counts(conn)
                 for key, part in self.parts.items():
@@ -294,6 +306,12 @@ class _SearchPlan:
                "WHERE subtitles_fts MATCH ?")
         args = [self.expr]
         if key is not None:
+            if self.index:
+                for low, high in self.index.by_part.get(key, ()):
+                    yield from self.conn.execute(
+                        sql + " AND f.rowid BETWEEN ? AND ?" + self.filters, (*args, low, high),
+                    )
+                return
             low, high = self.conn.execute(
                 "SELECT MIN(id), MAX(id) FROM subtitles INDEXED BY idx_subtitles_bvid_page_start "
                 "WHERE bvid = ? AND page = ?", key,
@@ -304,6 +322,57 @@ class _SearchPlan:
             sql += " AND f.rowid BETWEEN ? AND ? AND s.bvid = ? AND s.page = ?"
             args.extend((low, high, *key))
         yield from self.conn.execute(sql + self.filters, args)
+
+    def _scan_index(self, index: SearchIndex) -> None:
+        rows = self.conn.execute(
+            "SELECT rowid FROM subtitles_fts WHERE subtitles_fts MATCH ? ORDER BY rowid",
+            (self.expr,),
+        )
+        rows.row_factory = None
+        first = rows.fetchmany(_HIT_LIMIT + 1)
+        if len(first) <= _HIT_LIMIT:
+            self.hits = {}
+            for batch in batched(first, 900):
+                sql = ("SELECT s.bvid, s.page, s.start_sec, s.id FROM subtitles s "
+                       f"WHERE s.id IN ({','.join('?' for _ in batch)})" + self.filters)
+                for bv, pg, start, line_id in self.conn.execute(sql, [r[0] for r in batch]):
+                    if (bv, pg) in self.parts:
+                        self.hits.setdefault((bv, pg), []).append((start, line_id))
+            self.counts = {key: len(hits) for key, hits in self.hits.items()}
+            return
+
+        # 两个有序游标归并。仅按分 P 累加，不为高频命中构造明细或回表。
+        spans = iter(index.spans)
+        blocks = index.blocks
+        mask = MASKS[self.source]
+        end = None
+        partial = set()
+        for n, (line_id,) in enumerate(chain(first, rows)):
+            if n % 4096 == 0 and self.deadline is not None and _monotonic() >= self.deadline:
+                raise SearchTimeoutError("检索超时，请尝试更精确的关键词或缩小日期、主播范围")
+            if end is None or line_id > end:
+                exhausted = False
+                while end is None or line_id > end:
+                    nxt = next(spans, None)
+                    if nxt is None:
+                        exhausted = True
+                        break
+                    low, end, key = nxt
+                if exhausted:
+                    break
+                allowed = key in self.parts
+                if allowed and blocks is None and not self.include_hidden and key in index.hidden:
+                    partial.add(key)
+                    allowed = False
+            if not allowed or line_id < low:
+                continue
+            if blocks is not None:
+                flags = blocks[line_id >> 16][line_id & 65535]
+                if not flags & mask or (not self.include_hidden and not flags & VISIBLE):
+                    continue
+            self.counts[key] = self.counts.get(key, 0) + 1
+        for key in partial:
+            self.counts[key] = sum(1 for _ in self._fts_rows(key))
 
     def _scan_fts(self, scoped: bool, rank_limit: int) -> None:
         # 同一游标边读边按分 P 累计。超过阈值便释放明细，只对本页再做范围读取。
@@ -401,8 +470,20 @@ class SearchService:
         export_timeout_sec: Optional[float] = None,
     ):
         self.db = db
+        self._index_cache: Optional[IndexCache] = None
         self._search_timeout_sec = search_timeout_sec
         self._export_timeout_sec = export_timeout_sec
+
+    def warmup(self, *, wait: bool = False) -> None:
+        """仅服务 lifespan 或显式调用启用。CLI 可用 wait=True 等待两层。"""
+        self._index_cache = IndexCache.for_path(self.db.db_path)
+        self._index_cache.warmup(wait=wait)
+
+    def _begin(self, conn: sqlite3.Connection) -> Optional[SearchIndex]:
+        if self._index_cache is not None:
+            return self._index_cache.begin(conn)
+        conn.execute("BEGIN")
+        return None
 
     def _effective_search_timeout(self) -> float:
         if self._search_timeout_sec is not None:
@@ -509,10 +590,10 @@ class SearchService:
         limit = max(1, min(200, int(req.limit)))
         offset = max(0, int(req.offset))
         ctx_n = max(0, min(10, int(req.context_lines)))
-        with self.db.session() as conn:
-            with _query_timeout(conn, self._effective_search_timeout()):
-                conn.execute("BEGIN")
-                plan = _SearchPlan(conn, req, rank_limit=offset + limit)
+        with closing(read_connection(self.db.db_path)) as conn:
+            with _query_timeout(conn, self._effective_search_timeout()) as deadline:
+                plan = _SearchPlan(conn, req, rank_limit=offset + limit,
+                                   index=self._begin(conn), deadline=deadline)
                 total, sessions_total = plan.total, len(plan.groups)
                 fts_expr, fuzzy_expanded, eff_source = plan.expr, plan.expanded, plan.source
                 rows = list(plan.lines(list(plan.page_ids(offset, limit))))
@@ -644,10 +725,9 @@ class SearchService:
         limit = max(1, min(50, int(req.limit)))
         offset = max(0, int(req.offset))
         sample_k = max(1, min(10, int(sample_size)))
-        with self.db.session() as conn:
-            with _query_timeout(conn, self._effective_search_timeout()):
-                conn.execute("BEGIN")
-                plan = _SearchPlan(conn, req)
+        with closing(read_connection(self.db.db_path)) as conn:
+            with _query_timeout(conn, self._effective_search_timeout()) as deadline:
+                plan = _SearchPlan(conn, req, index=self._begin(conn), deadline=deadline)
                 fts_expr, fuzzy_expanded = plan.expr, plan.expanded
                 total_lines, total_sessions = plan.total, len(plan.groups)
                 counts = {sid: sum(plan.counts[key] for key in keys) for sid, keys in plan.groups.items()}
@@ -943,11 +1023,11 @@ class SearchService:
         # StreamingResponse 可在不同工作线程串行调用 next()。计数与所有批次共用
         # 同一个只读快照，避免同步/人工编辑期间总数和实际内容发生漂移。
         def _gen() -> Iterator[int | bytes]:
-            conn = self.db.connect(check_same_thread=False)
+            conn = read_connection(self.db.db_path)
             try:
-                with _query_timeout(conn, self._effective_export_timeout()):
-                    conn.execute("BEGIN")
-                    plan = _SearchPlan(conn, req, rank_limit=cap)
+                with _query_timeout(conn, self._effective_export_timeout()) as deadline:
+                    plan = _SearchPlan(conn, req, rank_limit=cap,
+                                       index=self._begin(conn), deadline=deadline)
                     yield plan.total
                     yield from _write(plan)
             finally:
@@ -1083,6 +1163,10 @@ class SearchService:
         end_sec: Optional[float] = None,
         limit: int = 200,
         include_hidden: bool = False,
+        q: str = "",
+        fuzzy: bool = True,
+        speaker_source: Optional[str] = None,
+        host_only: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """读取指定视频时间窗口内的连续字幕（供剪辑师微调切片入出点）."""
         clauses = ["bvid = ?", "page = ?"]
@@ -1096,9 +1180,9 @@ class SearchService:
             clauses.append("start_sec <= ?")
             params.append(float(end_sec))
 
-        with self.db.session() as conn:
-            with _query_timeout(conn, self._effective_search_timeout()):
-                conn.execute("BEGIN")
+        with closing(read_connection(self.db.db_path)) as conn:
+            with _query_timeout(conn, self._effective_search_timeout()) as deadline:
+                index = self._begin(conn)
                 vid = conn.execute(
                     "SELECT bvid, page, up_name, title, part_title, pub_date, duration_sec, scene_type "
                     f"FROM ({PART_METADATA_SQL}) WHERE bvid = ? AND page = ?" + ("" if include_hidden else " AND is_visible = 1"),
@@ -1118,6 +1202,14 @@ class SearchService:
                     """,
                     [vid["scene_type"], *params, max(1, min(15000, limit))],
                 ).fetchall()
+                matched_ids = []
+                source = (speaker_source or "").strip().lower() or ("host" if host_only else "all")
+                if rows and (q.strip() or source != "all"):
+                    req = SearchQuery(q=q, fuzzy=fuzzy, bvid=bvid, part_page=page,
+                                      include_hidden=include_hidden, speaker_source=source)
+                    plan = _SearchPlan(conn, req, index=index, deadline=deadline)
+                    matches = set(plan.page_ids(0, plan.total))
+                    matched_ids = [r["id"] for r in rows if r["id"] in matches]
 
         return {
             "video": {
@@ -1126,5 +1218,6 @@ class SearchService:
                 "is_external_playable": not is_oss_bvid(bvid),
             },
             "count": len(rows),
+            "matched_ids": matched_ids,
             "items": [dict(r) for r in rows],
         }
