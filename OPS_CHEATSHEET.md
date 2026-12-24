@@ -544,6 +544,10 @@ nvidia-smi
 
 ---
 
+**代码发布后核对前端缓存（2026-12-24 本地测试基线）**
+
+用 `curl.exe -sS -D - https://sixiwanzi.fans/` 检查首页的 `Cache-Control: no-cache` 和三个带 `?v=` 的资源引用。用 `curl.exe -sI https://sixiwanzi.fans/styles.css` 核对无版本请求为 `no-cache`，再对首页中带当前版本号的完整 URL 执行同一命令，应返回 `public, max-age=31536000, immutable`。`config.js` 和 `app.js` 同理。`scripts/deploy_cloud.sh` 内的 Nginx 模板直接反代到 FastAPI，后续若启用代理缓存，须保留查询参数并遵循源站缓存头。
+
 ## 九、常用口头指令 → 对应脚本速查
 
 后续可直接按左侧场景提出要求，按右侧对应规范命令执行：

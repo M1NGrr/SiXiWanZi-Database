@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import os
@@ -3939,6 +3940,43 @@ def public_search_db(tmp_path: Path) -> CorpusDB:
         # 视频已隐藏但字幕仍可见，公开接口必须同时检查两层标记。
         conn.execute("UPDATE subtitles SET is_visible = 1 WHERE bvid = 'C'")
     return db
+
+
+def test_frontend_asset_versions(public_search_db, tmp_path, monkeypatch):
+    from backend import app as backend_app
+
+    frontend = tmp_path / "frontend"
+    frontend.mkdir()
+    assets = ("styles.css", "config.js", "app.js")
+    for name in ("index.html", *assets):
+        shutil.copyfile(backend_app.FRONTEND_DIR / name, frontend / name)
+    monkeypatch.setattr(backend_app, "FRONTEND_DIR", frontend)
+    monkeypatch.setenv("ZJ_SERVE_FRONTEND", "1")
+    client = TestClient(create_app(db_path=public_search_db.db_path, enable_admin=False))
+    source = (frontend / "index.html").read_text(encoding="utf-8")
+    home = client.get("/")
+    assert home.status_code == 200
+    assert home.headers["cache-control"] == client.head("/").headers["cache-control"] == "no-cache"
+    for name in assets:
+        content = (frontend / name).read_bytes()
+        version = hashlib.sha256(content).hexdigest()[:16]
+        url = f"{name}?v={version}"
+        assert f'"{name}"' in source and f'"{url}"' in home.text
+        plain = client.get("/" + name)
+        cached = client.get("/" + url)
+        assert plain.content == cached.content == content
+        assert plain.headers["cache-control"] == "no-cache"
+        assert cached.headers["cache-control"] == "public, max-age=31536000, immutable"
+        conditional = {"If-None-Match": plain.headers["etag"]}
+        assert client.get("/" + name, headers=conditional).status_code == 304
+
+        changed = content + b"\n/* updated */"
+        (frontend / name).write_bytes(changed)
+        new_version = hashlib.sha256(changed).hexdigest()[:16]
+        assert f'"{name}?v={new_version}"' in client.get("/").text
+        stale = client.get("/" + url, headers=conditional)
+        assert stale.content == changed and stale.headers["cache-control"] == "no-cache"
+    assert (frontend / "index.html").read_text(encoding="utf-8") == source
 
 
 def test_public_live_day_group_and_csv(public_search_db):

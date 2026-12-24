@@ -12,15 +12,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sqlite3
 from contextlib import asynccontextmanager, closing
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from sixiwanzi_corpus import __version__ as CORPUS_VERSION
@@ -34,6 +36,33 @@ from .routers.public import build_public_router
 
 DEBUG_CONSOLE_PATH = Path(__file__).resolve().parent / "debug_console.html"
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
+CORE_ASSETS = {"styles.css": "text/css", "config.js": "text/javascript", "app.js": "text/javascript"}
+
+
+@lru_cache(maxsize=12)
+def _read_asset(path: Path, mtime_ns: int, size: int) -> tuple[str, bytes]:
+    # 版本号和响应体共用同一份内容，避免发布期间把新文件按旧哈希长缓存。
+    content = path.read_bytes()
+    return hashlib.sha256(content).hexdigest()[:16], content
+
+
+def _asset_snapshot(path: Path) -> tuple[str, bytes]:
+    stat = path.stat()
+    return _read_asset(path, stat.st_mtime_ns, stat.st_size)
+
+
+def _make_asset_handler(path: Path):
+    def serve_asset(request: Request) -> Response:
+        if path.name not in CORE_ASSETS:
+            return FileResponse(path)
+        version, content = _asset_snapshot(path)
+        policy = "public, max-age=31536000, immutable" if request.query_params.get("v") == version else "no-cache"
+        headers = {"Cache-Control": policy, "ETag": f'"{version}"'}
+        if request.headers.get("if-none-match") == headers["ETag"]:
+            return Response(status_code=304, headers=headers)
+        return Response(content, media_type=CORE_ASSETS[path.name], headers=headers)
+
+    return serve_asset
 
 
 class _PublicDB(CorpusDB):
@@ -140,29 +169,26 @@ def create_app(
     )
     index_html = FRONTEND_DIR / "index.html"
     if serve_frontend and index_html.exists():
-        @app.get("/", include_in_schema=False)
-        def public_frontend() -> FileResponse:
-            return FileResponse(str(index_html))
+        @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+        def public_frontend() -> HTMLResponse:
+            html = index_html.read_text(encoding="utf-8")
+            for name in CORE_ASSETS:
+                version, _ = _asset_snapshot(index_html.parent / name)
+                html = html.replace(f'"{name}"', f'"{name}?v={version}"')
+            return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
         for asset_name in (
-            "styles.css",
-            "app.js",
-            "config.js",
+            *CORE_ASSETS,
             "favicon.svg",
             "favicon.ico",
             "apple-touch-icon.png",
         ):
             asset_file = FRONTEND_DIR / asset_name
             if asset_file.exists():
-                def _make_asset_handler(path_str: str):
-                    def _serve_asset() -> FileResponse:
-                        return FileResponse(path_str)
-                    return _serve_asset
-
                 app.add_api_route(
                     f"/{asset_name}",
-                    _make_asset_handler(str(asset_file)),
-                    methods=["GET"],
+                    _make_asset_handler(asset_file),
+                    methods=["GET", "HEAD"],
                     include_in_schema=False,
                 )
 
