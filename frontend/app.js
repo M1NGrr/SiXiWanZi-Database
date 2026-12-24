@@ -209,7 +209,7 @@
     const lab = it.speaker_label || 'unknown';
     const name = String(it.speaker_name || '').trim() || String(it.up_name || '').trim();
     if (lab === 'unknown') return '未识别';
-    if (lab === 'external') return '无关音轨';
+    if (lab === 'external') return '待确认';
     if (lab === 'mixed') return name ? name + '·混' : '混音';
     if (lab === 'host') return name || '主播';
     return name || '未识别';
@@ -1301,7 +1301,7 @@
     if (!locked && state.sort >= sorts.length) state.sort = 0;
     el('controls').innerHTML =
       (locked ? '' : segment('view', '视图', ['按场次', '逐条'])) +
-      segment('source', '声音来源', ['全部', '已识别主播', '无关音轨']) +
+      segment('source', '声音来源', ['全部', '已识别主播', '待确认']) +
       (locked ? '<span class="chrono">按播放顺序 ↓</span>' : segment('sort', '排序', sorts));
     requestAnimationFrame(() => {
       all('#controls .seg').forEach((seg) => {
@@ -1803,7 +1803,7 @@
       const hits = [];
       items.forEach((item, idx) => { if (matched.has(item.id)) hits.push(idx); });
       el('matchSource').hidden = source === 'all';
-      el('matchSource').textContent = source === 'host_verified' ? '已识别主播' : source === 'external' ? '无关音轨' : '';
+      el('matchSource').textContent = source === 'host_verified' ? '已识别主播' : source === 'external' ? '待确认' : '';
       el('matchedLines').querySelector('b').textContent = fmt(hits.length);
       for (const id of ['matchedLines', 'prevHit', 'nextHit']) {
         el(id).hidden = !filtered;

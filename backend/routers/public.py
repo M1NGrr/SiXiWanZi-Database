@@ -18,8 +18,8 @@ from sixiwanzi_corpus.search import SearchQuery, SearchService
 
 
 _SPEAKER_DESCRIPTION = (
-    "all=全部，host=排除无关音轨（含未识别），host_verified=已识别主播（含混音，"
-    "排除无关音轨与未识别片段），external=无关音轨，unknown=未识别"
+    "all=全部，host=排除待确认/外部片段（含未识别），host_verified=已识别主播（含混音，"
+    "排除待确认与未识别片段），external=待确认，unknown=未识别"
 )
 _MEMBER_DESCRIPTION = "成员按回放归属筛选（含该主播直播间团播），团播单选仅团播，逗号分隔多选取并集"
 

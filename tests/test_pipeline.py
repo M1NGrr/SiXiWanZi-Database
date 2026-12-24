@@ -4104,10 +4104,12 @@ def test_public_frontend_search_contract():
     root = Path(__file__).resolve().parents[1] / "frontend"
     html, js, css = [(root / name).read_text(encoding="utf-8") for name in ("index.html", "app.js", "styles.css")]
     assert "成员按回放归属筛选（含该主播直播间团播）" in html
-    assert "含混音，排除无关音轨与未识别片段" in html
+    assert "含混音，排除待确认与未识别片段" in html
     assert "仅主播原声" not in html + js
+    assert "无关音轨" not in html + js
     assert "['all', 'host_verified', 'external']" in js
-    assert "['全部', '已识别主播', '无关音轨']" in js
+    assert "['全部', '已识别主播', '待确认']" in js
+    assert "if (lab === 'external') return '待确认'" in js
     assert "if (lab === 'unknown') return '未识别'" in js
     assert "lab === 'unknown' || lab === 'external' ? 'transparent'" in js
     assert "normalizeSelection(all(" in js and "normalizeSelection(values.selected" in js
@@ -4133,6 +4135,8 @@ def test_public_frontend_search_contract():
     assert ",.parts button:hover" not in css
     assert all(f'id="{key}"' in html for key in ("shareSearch", "copyLine", "lineNotice", "titleMatches"))
     assert html.count("data-example") == 3 and "#dock .finder-notes{display:none}" in css
+    for kw in ("四禧丸子", "羞死了", "宝宝"):
+        assert f"<button type=\"button\" data-example>{kw}</button>" in html
     assert "全列表导出" not in html
 
 

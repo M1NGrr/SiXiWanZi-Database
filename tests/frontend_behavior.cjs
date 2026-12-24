@@ -163,8 +163,8 @@ async function test() {
   assert.equal(page.location.href, root + '#results');
   el('returnHome').onclick({ preventDefault() {} });
   assert.equal(page.location.href, root);
-  await click('body', { example: '' }, '四喜丸子');
-  assert.equal(search().searchParams.get('q'), '四喜丸子');
+  await click('body', { example: '' }, '四禧丸子');
+  assert.equal(search().searchParams.get('q'), '四禧丸子');
   delete page.navigator.clipboard;
   await el('shareSearch').onclick();
   assert.equal(el('selectedFilters').firstChild.value, page.location.href);

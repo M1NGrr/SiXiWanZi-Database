@@ -78,9 +78,9 @@
     <div class="finder-notes">
      <div class="examples">
       <span>搜台词，听原片</span>
-      <button type="button" data-example>四喜丸子</button>
-      <button type="button" data-example>家宝男</button>
-      <button type="button" data-example>迪迦奥特曼</button>
+      <button type="button" data-example>四禧丸子</button>
+      <button type="button" data-example>羞死了</button>
+      <button type="button" data-example>宝宝</button>
      </div>
      <div id="chips" class="tags" aria-live="polite"></div>
     </div>
@@ -212,7 +212,7 @@
  <ol>
   <li><h4>搜台词与热梗</h4><p>输入关键词后回车，空格分隔的多个词需在同一条字幕中出现。结果默认按直播场次聚合，也可切换到「逐条」。点「标题匹配」中的场次可直接阅读整场字幕。</p></li>
   <li><h4>多维筛选与同音扩展</h4><p>按回放归属选择成员，含该主播直播间团播。日期按开播日筛选。输入场次标题或日期可实时联想。默认开启同音词与别称扩展，触发后可在结果页点「仅搜原词」。</p></li>
-  <li><h4>声音来源</h4><p>「全部」保留所有可见字幕。「已识别主播」含混音，排除无关音轨与未识别片段。「无关音轨」只看外部声音。</p></li>
+  <li><h4>声音来源</h4><p>「全部」保留所有可见字幕。「已识别主播」含混音，排除待确认与未识别片段。「待确认」展示暂未归入四位成员声纹的片段。</p></li>
   <li><h4>视频对照与空降 B 站</h4><p>点「在上下文中查看」可对照本分 P 的字幕和视频，「仅匹配」同步沿用当前的多词检索与声音来源筛选。暂停视频时请同时点「暂停字幕计时」，恢复播放后点「继续字幕计时」。点击台词可重新校准，点「跳转B站」直达对应分 P 和时间点。</p></li>
   <li><h4>分享与导出</h4><p>点「分享搜索」复制当前结果或时间轴链接。「复制这句」分享打开上下文时的台词或最后手动选中的一句，自动播放不会改变选择。输入关键词或选定单场后，可按当前排序导出最多 2,000 条字幕，CSV 含场次、直播时间、时间戳与 B 站链接。</p></li>
  </ol>
@@ -236,7 +236,7 @@
   <h4>技术实现</h4>
   <ul>
    <li><b>语音转录与对齐</b>本地用 <span>Qwen3-ASR-1.7B</span> 转录直播音频，用 <span>Qwen3-ForcedAligner-0.6B</span> 校准词级时间戳，再用自建词表纠正专有名词。</li>
-   <li><b>声纹识别</b>用多原型 CAM++ 模型比对四位成员的声纹并打分，区分「主播原声 / 混音 / 无关音轨 / 未识别」。</li>
+   <li><b>声纹识别</b>用多原型 CAM++ 模型比对四位成员的声纹并打分，区分「主播原声 / 混音 / 待确认 / 未识别」。</li>
    <li><b>检索与站点架构</b>用 SQLite + FTS5 建立全文索引，FastAPI 提供只读接口，前端采用轻量纯静态页面。</li>
   </ul>
  </section>

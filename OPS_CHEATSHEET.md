@@ -453,16 +453,16 @@ $env:PYTHONIOENCODING = "utf-8"
 
 ### 6.3 本地人工校对台与规则沉淀（`run.py serve`）
 
-**2026-12-24 · dev 本地核对基线**　`backend/app.py` 按需创建并缓存 Uvicorn 入口。仅导入 `create_app` 不访问数据库。`local_app` 保留初始化与迁移，`app` 读取 `ZJ_ENABLE_ADMIN`。公网固定用 `backend.app:public_app` 且设 `ZJ_ENABLE_ADMIN=0`。只读模式启动时使用 `mode=ro` 和 `PRAGMA query_only=ON` 校验 `ZJ_DB_PATH` 指向的已有文件及 `videos`、`subtitles`、`subtitles_fts`、`live_sessions`、`session_video_segments` 五张核心表。路径错误、空文件、缺表或无法打开会抛出 `RuntimeError`，不会自动建库。出现该错误时先核对路径、服务账号读取权限和同步产物。已建表的零行测试库允许启动，核对实际数据量请查 `/api/v1/stats`。
+**2026-12-24 · 主线核对基线**　`backend/app.py` 按需创建并缓存 Uvicorn 入口。仅导入 `create_app` 不访问数据库。`local_app` 保留初始化与迁移，`app` 读取 `ZJ_ENABLE_ADMIN`。公网固定用 `backend.app:public_app` 且设 `ZJ_ENABLE_ADMIN=0`。只读模式启动时使用 `mode=ro` 和 `PRAGMA query_only=ON` 校验 `ZJ_DB_PATH` 指向的已有文件及 `videos`、`subtitles`、`subtitles_fts`、`live_sessions`、`session_video_segments` 五张核心表。路径错误、空文件、缺表或无法打开会抛出 `RuntimeError`，不会自动建库。出现该错误时先核对路径、服务账号读取权限和同步产物。已建表的零行测试库允许启动，核对实际数据量请查 `/api/v1/stats`。
 
-- **本地前端验收**　用下方只读命令启动后，点首页「迪迦奥特曼」，核对标题卡片与清空关键词后的时间轴。点「分享搜索」在新标签页恢复筛选和页码，点「复制这句」核对选中台词、时间、B 站链接。CSV 按钮显示全部条数或前 2,000 条。站内返回须保留展开条数与滚动位置。详细参数见 `frontend/README.md`。
+- **公开前端验收**　首页搜索框下方固定提供「四禧丸子」「羞死了」「宝宝」三个一键试搜示例；主框搜索标题（如「一起看迪迦奥特曼剧场版」）可联动显示「标题匹配」卡片并清空关键词直达时间轴。点「分享搜索」在新标签页恢复筛选和页码，点「复制这句」固定复制所选台词、时间、站内深链与 B 站链接。CSV 按钮动态显示「导出全部 N 条 (CSV)」或「导出前 2,000 条 (CSV)」。前端与 CSV 中 `external` 统一展示为「待确认」。站内返回须保留展开条数与滚动位置。详细参数见 `frontend/README.md`。
 - **回归检查**　项目根目录执行 `node tests\frontend_behavior.cjs` 和 `.\.venv\Scripts\python.exe -m pytest -v`。前者使用模拟接口，后者的启动校验使用临时 SQLite 库。
 
 - **项目位置**：`backend/app.py` + `backend/routers/admin.py` + `backend/debug_console.html`（通过 `run.py serve` 启动，使用 `.venv`）
 - **作用与内容**：启动本地 FastAPI 后端与前端界面：
   - 公开检索页：`http://127.0.0.1:8000/`（三层日系画报风纯静态站点，FastAPI 自动挂载 `/images`、`/styles.css`、`/app.js`、`/config.js`；使用说明中「B站视频评论区」直链可在 `frontend/config.js` 的 `FEEDBACK_VIDEO_URL` 或环境变量 `ZJ_FEEDBACK_VIDEO_URL` 中按需配置；原公开「全库下载」入口已移除，改为引导 B 站私信联系维护者获取）
   - 逐条、聚合、展开与 CSV 先按场次的开播日、成员及 `scene_type` 筛分 P，空开播日回退至投稿日，未映射分 P 回退至视频归属与 BV。按 `session_id` 计场，场内依播放顺序排列。单场、单 BV 或不超过 32 个分 P 时，FTS5 限定各分 P 的 `MIN(id)..MAX(id)`，再核对 `(bvid,page)`。宽范围按命中汇总，低频复用明细，高频仅重读当前页分 P。
-  - 成员按回放归属筛选（含该主播直播间团播），团播单选只看团播，多选取并集，五项全选归一为「全部」（不传 `up_name`）。「已识别主播」使用 `speaker_source=host_verified`，含混音，排除无关音轨与未识别片段。旧 `host` 保留未识别。首页成员看 `visible_lines`，隐藏分 P 上下文返回 404。
+  - 成员按回放归属筛选（含该主播直播间团播），团播单选只看团播，多选取并集，五项全选归一为「全部」（不传 `up_name`）。「已识别主播」使用 `speaker_source=host_verified`，含混音，排除待确认（`external`）与未识别片段；旧 `host` 保留未识别。前端与 CSV 将 `external` 展示为「待确认」。首页成员看 `visible_lines`，隐藏分 P 上下文返回 404。
   - 只读验收使用 SQLite URI `mode=ro` 和 `PRAGMA query_only=ON`。2026-12-23 本地快照共 6,596,682 句可见字幕。开播日 `2026-12-20` 为 3 场 9,577 句，`2024-12-31` 团播为 4 场 25,893 句，次日团播为 0。三组逐条、聚合与 CSV 计数一致。
   - 本地后台人工校对与运维台：`http://127.0.0.1:8000/admin`（等价路由 `/debug`、`/ui`；云端公网模式已彻底禁用）
   - 「字幕检索与校对」分为「改字幕 / 分句」「改声纹」「已锁定统览」。例如在恬豆场次点「时间轴校对」后，点「当前标注成员」中的「又一」查找该成员的全部标注，或点「串声排查」找出所有已标注为其他成员的字幕。核对上下文后可批量改来源。

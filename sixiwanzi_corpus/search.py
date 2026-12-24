@@ -191,7 +191,7 @@ def format_speaker_export_label(speaker_label: str, speaker_name: str, fallback_
     if lab == "unknown":
         return "未识别"
     if lab == "external":
-        return "无关音轨"
+        return "待确认"
     if lab == "mixed":
         return f"{name}·混" if name else "混音"
     if lab == "host":
